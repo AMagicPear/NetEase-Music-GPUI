@@ -6,6 +6,8 @@ mod recommend;
 mod song;
 
 #[cfg(test)]
+mod live_tests;
+#[cfg(test)]
 mod tests;
 
 use std::{sync::Arc, time::Duration};

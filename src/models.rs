@@ -6,7 +6,6 @@ mod play_mode;
 mod playlist;
 mod recommend;
 mod song;
-mod song_detail;
 mod user;
 
 pub use audio_source::{AudioQualityLevel, AudioSourceInfo};
@@ -26,7 +25,6 @@ pub(crate) use recommend::{
     parse_activities, parse_daily_songs, parse_entries, parse_playlists, parse_radar,
     playlists_from_creatives,
 };
-pub use song::Song;
 pub(crate) use song::attach_privileges;
-pub use song_detail::LyricLine;
+pub use song::{LyricLine, Song};
 pub use user::{UserProfile, VipInfo};

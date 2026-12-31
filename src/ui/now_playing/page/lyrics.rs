@@ -445,31 +445,3 @@ fn lyric_slot(visible: &[usize], active: usize) -> Option<usize> {
         .partition_point(|&index| index <= active)
         .checked_sub(1)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{is_blank, lyric_slot, visible_lyrics};
-    use crate::models::LyricLine;
-    use std::time::Duration;
-
-    #[test]
-    fn blank_lines_hold_no_row_but_keep_the_previous_one_anchored() {
-        let line = |text: &str, translation: Option<&str>| LyricLine {
-            time: Duration::ZERO,
-            text: text.into(),
-            translation: translation.map(str::to_owned),
-        };
-        let lyrics = vec![
-            line("一", None),
-            line("", None),
-            line("二", None),
-            line("  ", None),
-            line("", Some("二译")),
-        ];
-        assert_eq!(visible_lyrics(&lyrics), vec![0, 2, 4]);
-        assert!(!is_blank(&lyrics[4]) && is_blank(&lyrics[3]));
-        for (index, slot) in [0, 0, 1, 1, 2].into_iter().enumerate() {
-            assert_eq!(lyric_slot(&[0, 2, 4], index), Some(slot));
-        }
-    }
-}

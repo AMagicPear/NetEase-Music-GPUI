@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use serde::{Deserialize, Serialize};
 
 use super::*;
@@ -197,16 +195,15 @@ impl PlaybackController {
             self.heart_continue = false;
             if continuing {
                 // 保留当前音源、进度与暂停意图，只替换尚未播放的部分。
-                let cursor = self.queue_cursor?;
-                self.queue.truncate(cursor + 1);
+                self.queue.truncate_after_cursor()?;
                 if !self.append_heart_songs(songs) {
-                    self.queue_order = (0..self.queue.len()).collect();
+                    self.queue.reset_order();
                     self.state.heart_error = Some("这批推荐没有新歌曲，点击重试换一批".into());
                 }
                 self.cancel_preload();
             } else {
                 self.set_list(Some(playlist_id), songs, None);
-                self.queue_cursor = Some(0);
+                self.queue.set_cursor(Some(0));
             }
             session.playlist_id = playlist_id;
             self.heart = Some(session);
@@ -231,35 +228,15 @@ impl PlaybackController {
     }
 
     fn append_heart_songs(&mut self, songs: Vec<Song>) -> bool {
-        let cursor = self.queue_cursor.unwrap_or(0);
-        // 保留待播歌曲与最近听过的歌曲，远期历史可再次出现，避免红心歌单最终被全部排除。
-        let mut seen: HashSet<_> = self
-            .queue
-            .iter()
-            .skip(cursor.saturating_sub(RECENT_SONGS))
-            .map(|song| song.id)
-            .collect();
-        let songs: Vec<_> = songs
-            .into_iter()
-            .filter(|song| song.id != 0 && seen.insert(song.id))
-            .collect();
-        if songs.is_empty() {
-            return false;
-        }
-        // 长时间心动播放只保留最近 100 首历史，不让队列和落盘数据无限增长。
-        let remove = cursor.saturating_sub(KEEP_HISTORY);
-        self.queue.drain(..remove);
-        self.queue_cursor = Some(cursor - remove);
-        self.queue.extend(songs);
-        self.queue_order = (0..self.queue.len()).collect();
-        true
+        self.queue
+            .append_heart_songs(songs, RECENT_SONGS, KEEP_HISTORY)
     }
 
     pub(super) fn maybe_refill_heart(&mut self, cx: &mut Context<Self>) {
         if self.heart_active()
             && !self.state.heart_loading
             && self.state.heart_error.is_none()
-            && self.queue_cursor.is_some_and(|cursor| {
+            && self.queue.cursor().is_some_and(|cursor| {
                 self.queue.len().saturating_sub(cursor + 1) <= REFILL_REMAINING
             })
         {
@@ -317,7 +294,12 @@ mod tests {
     }
 
     fn ids(controller: &PlaybackController) -> Vec<u64> {
-        controller.queue.iter().map(|song| song.id).collect()
+        controller
+            .queue
+            .songs()
+            .iter()
+            .map(|song| song.id)
+            .collect()
     }
 
     #[test]
@@ -334,9 +316,9 @@ mod tests {
             playlist_id: 9,
         });
         assert!(controller.heart_reachable());
-        controller.queue_cursor = None;
+        controller.queue.set_cursor(None);
         assert!(!controller.heart_reachable());
-        controller.queue_source = Some(0);
+        controller.queue.set_list(Some(0), songs(&[]), None);
         controller.heart_source = None;
         assert!(!controller.heart_reachable());
     }
@@ -345,7 +327,7 @@ mod tests {
     fn entering_from_player_keeps_current_song_position_and_play_intent() {
         for play in [false, true] {
             let mut controller = pending();
-            controller.queue_cursor = Some(1);
+            controller.queue.set_cursor(Some(1));
             controller.state.current_song = controller.current_list_song();
             controller.state.position = Duration::from_secs(12);
             controller.state.is_playing = play;
@@ -362,7 +344,7 @@ mod tests {
             assert_eq!(controller.state.position, Duration::from_secs(12));
             assert_eq!(controller.state.is_playing, play);
             assert_eq!(controller.state.mode, PlayMode::Heart);
-            assert_eq!(controller.queue_source, Some(9));
+            assert_eq!(controller.queue.source(), Some(9));
         }
     }
 
@@ -471,9 +453,9 @@ mod tests {
             .unwrap();
         assert_eq!((selected.0.id, selected.1), (90, true));
         assert_eq!(ids(&controller), [90, 91]);
-        assert_eq!(controller.queue_cursor, Some(0));
+        assert_eq!(controller.queue.cursor(), Some(0));
         assert_eq!(controller.state.mode, PlayMode::Heart);
-        assert_eq!(controller.queue_source, Some(9));
+        assert_eq!(controller.queue.source(), Some(9));
     }
 
     #[test]
@@ -535,18 +517,18 @@ mod tests {
     #[test]
     fn heart_refill_appends_in_order_and_deduplicates_current_future_and_batch() {
         let mut controller = active(&[1, 2, 3]);
-        controller.queue_cursor = Some(1);
+        controller.queue.set_cursor(Some(1));
         assert!(controller.append_heart_songs(songs(&[3, 4, 2, 4, 5, 0])));
         assert_eq!(ids(&controller), [1, 2, 3, 4, 5]);
-        assert_eq!(controller.queue_cursor, Some(1));
-        assert_eq!(controller.queue_order, [0, 1, 2, 3, 4]);
+        assert_eq!(controller.queue.cursor(), Some(1));
+        assert_eq!(controller.queue.order(), [0, 1, 2, 3, 4]);
     }
 
     #[test]
     fn heart_refill_only_advances_when_explicitly_waiting() {
         for waiting in [false, true] {
             let mut controller = active(&[1, 2]);
-            controller.queue_cursor = Some(1);
+            controller.queue.set_cursor(Some(1));
             controller.heart_waiting = waiting;
             controller.state.heart_loading = true;
             let selected =
@@ -555,7 +537,7 @@ mod tests {
                 selected.map(|(song, play)| (song.id, play)),
                 waiting.then_some((3, true))
             );
-            assert_eq!(controller.queue_cursor, Some(if waiting { 2 } else { 1 }));
+            assert_eq!(controller.queue.cursor(), Some(if waiting { 2 } else { 1 }));
             assert!(!controller.state.heart_loading);
         }
     }
@@ -564,7 +546,7 @@ mod tests {
     fn heart_failed_or_duplicate_refill_preserves_queue_and_exposes_retry() {
         for result in [Err("断网".into()), Ok((7, songs(&[1, 2])))] {
             let mut controller = active(&[1, 2]);
-            controller.queue_cursor = Some(1);
+            controller.queue.set_cursor(Some(1));
             controller.heart_waiting = true;
             controller.state.heart_loading = true;
             assert!(
@@ -573,7 +555,7 @@ mod tests {
                     .is_none()
             );
             assert_eq!(ids(&controller), [1, 2]);
-            assert_eq!(controller.queue_cursor, Some(1));
+            assert_eq!(controller.queue.cursor(), Some(1));
             assert!(controller.state.heart_error.is_some());
             assert_eq!(controller.state.mode, PlayMode::Heart);
             assert!(!controller.state.heart_loading);
@@ -585,16 +567,16 @@ mod tests {
     fn heart_history_is_bounded_without_losing_current_or_queued_songs() {
         let original: Vec<_> = (1..=160).collect();
         let mut controller = active(&original);
-        controller.queue_cursor = Some(150);
+        controller.queue.set_cursor(Some(150));
         assert!(controller.append_heart_songs(songs(&[1, 150, 160, 161])));
-        assert_eq!(controller.queue_cursor, Some(100));
+        assert_eq!(controller.queue.cursor(), Some(100));
         assert_eq!(controller.current_list_song().unwrap().id, 151);
         assert_eq!(
             &ids(&controller)[100..],
             &[151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 1, 161]
         );
         assert_eq!(
-            controller.queue_order,
+            controller.queue.order(),
             (0..controller.queue.len()).collect::<Vec<_>>()
         );
     }
@@ -602,7 +584,7 @@ mod tests {
     #[test]
     fn heart_session_round_trip_restores_without_playing_and_exit_is_sequential() {
         let mut controller = active(&[3, 1, 2]);
-        controller.queue_cursor = Some(1);
+        controller.queue.set_cursor(Some(1));
         controller.state.position = Duration::from_secs(12);
         controller.save_cache();
         controller.persistence.flush();
@@ -611,7 +593,7 @@ mod tests {
         restored.restore_list(cache);
         assert_eq!(restored.heart, controller.heart);
         assert_eq!(ids(&restored), [3, 1, 2]);
-        assert_eq!(restored.queue_cursor, Some(1));
+        assert_eq!(restored.queue.cursor(), Some(1));
         assert_eq!(restored.state.mode, PlayMode::Heart);
         assert!(!restored.state.is_playing);
         assert!(!restored.state.heart_loading);

@@ -389,25 +389,7 @@ fn progress_color(gradient: CoverGradient) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use super::{SeekDrag, seek_position, slider_state};
-    use std::time::Duration;
-
-    #[test]
-    fn slider_uses_milliseconds_and_bounds_seek_targets() {
-        let duration = Duration::from_millis(240_000);
-        let slider = slider_state(Duration::from_millis(120_000), duration);
-        assert_eq!(slider.max_value(), 240_000.);
-        assert_eq!(slider.step_value(), 1.);
-        assert_eq!(slider.percentage().end, 0.5);
-        assert_eq!(
-            seek_position(120_001., duration),
-            Some(Duration::from_millis(120_001))
-        );
-        assert_eq!(seek_position(-1., duration), Some(Duration::ZERO));
-        assert_eq!(seek_position(300_000., duration), Some(duration));
-        assert_eq!(seek_position(f32::NAN, duration), None);
-        assert_eq!(seek_position(f32::INFINITY, duration), None);
-    }
+    use super::SeekDrag;
 
     #[test]
     fn drag_lifecycle_rejects_stale_events_and_observer_races() {

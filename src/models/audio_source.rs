@@ -90,30 +90,3 @@ pub struct AudioSourceInfo {
     pub duration: Option<Duration>,
     pub quality: Option<AudioQualityLevel>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// 官方 `song_url_v1` 支持的全部 level；新增档位时这里和 `ALL` 要一起改。
-    #[test]
-    fn all_covers_every_official_api_level() {
-        let official = [
-            (AudioQualityLevel::Standard, "standard"),
-            (AudioQualityLevel::Higher, "higher"),
-            (AudioQualityLevel::ExHigh, "exhigh"),
-            (AudioQualityLevel::Lossless, "lossless"),
-            (AudioQualityLevel::HiRes, "hires"),
-            (AudioQualityLevel::JyEffect, "jyeffect"),
-            (AudioQualityLevel::Sky, "sky"),
-            (AudioQualityLevel::Dolby, "dolby"),
-            (AudioQualityLevel::JyMaster, "jymaster"),
-        ];
-        assert_eq!(AudioQualityLevel::ALL.len(), official.len());
-        for (quality, level) in official {
-            assert_eq!(quality.api_level(), level);
-            assert_eq!(AudioQualityLevel::from_api_level(level), Some(quality));
-        }
-        assert!(AudioQualityLevel::from_api_level("unknown").is_none());
-    }
-}

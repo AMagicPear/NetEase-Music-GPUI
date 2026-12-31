@@ -3,7 +3,7 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui::*;
-use gpui_kit::base::{InteractiveElementExt, Theme};
+use gpui_kit::base::{ColorTokens, InteractiveElementExt, Theme};
 
 const OVERSCAN_ROWS: usize = 4;
 
@@ -100,93 +100,193 @@ fn rows_clip(bounds: Bounds<Pixels>) -> ContentMask<Pixels> {
     }
 }
 
-/// 只创建可见范围及上下缓冲行，滚动容器由调用方提供。
-#[expect(
-    clippy::too_many_arguments,
-    reason = "各回调职责独立，保留显式参数，避免为一个调用方引入配置层"
-)]
-pub fn virtual_table<V: Render>(
+type RenderCells<V> =
+    Box<dyn 'static + Fn(&mut V, usize, &mut Window, &mut Context<V>) -> Vec<AnyElement>>;
+type RowKey<V> = Box<dyn 'static + Fn(&V, usize, &App) -> u64>;
+type RenderHeader = Box<dyn 'static + Fn(&TableColumn, usize) -> AnyElement>;
+type HeaderLayoutCb = Box<dyn 'static + Fn(Vec<Bounds<Pixels>>)>;
+type RowHoverCb<V> = Rc<dyn 'static + Fn(&mut V, u64, bool, &mut Context<V>)>;
+type RowDoubleClickCb<V> = Rc<dyn 'static + Fn(&mut V, u64, &mut Context<V>)>;
+type RowAuxClickCb<V> =
+    Rc<dyn 'static + Fn(&mut V, u64, Point<Pixels>, &mut Window, &mut Context<V>)>;
+
+/// 只创建可见范围及上下缓冲行的虚拟表格，滚动容器由调用方提供。
+pub struct VirtualTable<V: Render> {
     view: Entity<V>,
-    id: impl Into<ElementId>,
+    id: ElementId,
     columns: Rc<Vec<TableColumn>>,
     row_count: usize,
-    render_cells: impl 'static + Fn(&mut V, usize, &mut Window, &mut Context<V>) -> Vec<AnyElement>,
-    row_key: impl 'static + Fn(&V, usize, &App) -> u64,
-    render_header: impl 'static + Fn(&TableColumn, usize) -> AnyElement,
-    on_header_layout: impl 'static + Fn(Vec<Bounds<Pixels>>),
-    on_row_hover: impl 'static + Fn(&mut V, u64, bool, &mut Context<V>),
-    on_row_double_click: impl 'static + Fn(&mut V, u64, &mut Context<V>),
-    on_row_aux_click: impl 'static + Fn(&mut V, u64, Point<Pixels>, &mut Window, &mut Context<V>),
-    cx: &App,
-) -> impl IntoElement {
-    let colors = Theme::global(cx).tokens.colors;
-    let on_row_hover = Rc::new(on_row_hover);
-    let on_row_double_click = Rc::new(on_row_double_click);
-    let on_row_aux_click = Rc::new(on_row_aux_click);
-    let header = table_row(
-        &columns,
-        columns.iter().enumerate().map(|(index, column)| {
-            div()
-                .w_full()
-                .text_align(column.align)
-                .whitespace_nowrap()
-                .child(render_header(column, index))
-                .into_any_element()
-        }),
-        false,
-    )
-    .h(HEADER_HEIGHT)
-    .on_children_prepainted(move |bounds, _, _| on_header_layout(bounds))
-    .text_color(colors.muted_foreground)
-    .border_b_1()
-    .border_color(colors.foreground.alpha(0.06));
-    div().w_full().child(header).child(VirtualRows {
-        id: id.into(),
-        row_count,
-        render_row: Box::new(move |index, window, cx| {
-            view.update(cx, |view, cx| {
-                let key = row_key(view, index, cx);
-                let cells = render_cells(view, index, window, cx);
-                assert_eq!(
-                    cells.len(),
-                    columns.len(),
-                    "one cell per table column is required"
-                );
-                let row = table_row(&columns, cells, true)
-                    .id(("row", key))
-                    .h(ROW_HEIGHT)
-                    .text_color(colors.foreground)
-                    // 结构变化由页面处理，hover 样式只能改变当前元素。
-                    .on_hover({
+    colors: ColorTokens,
+    render_cells: RenderCells<V>,
+    row_key: RowKey<V>,
+    render_header: Option<RenderHeader>,
+    on_header_layout: Option<HeaderLayoutCb>,
+    on_row_hover: Option<RowHoverCb<V>>,
+    on_row_double_click: Option<RowDoubleClickCb<V>>,
+    on_row_aux_click: Option<RowAuxClickCb<V>>,
+}
+
+impl<V: Render> VirtualTable<V> {
+    pub fn new(
+        view: Entity<V>,
+        id: impl Into<ElementId>,
+        columns: Rc<Vec<TableColumn>>,
+        row_count: usize,
+        render_cells: impl 'static + Fn(&mut V, usize, &mut Window, &mut Context<V>) -> Vec<AnyElement>,
+        row_key: impl 'static + Fn(&V, usize, &App) -> u64,
+        cx: &App,
+    ) -> Self {
+        Self {
+            view,
+            id: id.into(),
+            columns,
+            row_count,
+            colors: Theme::global(cx).tokens.colors,
+            render_cells: Box::new(render_cells),
+            row_key: Box::new(row_key),
+            render_header: None,
+            on_header_layout: None,
+            on_row_hover: None,
+            on_row_double_click: None,
+            on_row_aux_click: None,
+        }
+    }
+
+    pub fn header(
+        mut self,
+        render_header: impl 'static + Fn(&TableColumn, usize) -> AnyElement,
+    ) -> Self {
+        self.render_header = Some(Box::new(render_header));
+        self
+    }
+
+    pub fn on_header_layout(mut self, callback: impl 'static + Fn(Vec<Bounds<Pixels>>)) -> Self {
+        self.on_header_layout = Some(Box::new(callback));
+        self
+    }
+
+    pub fn on_row_hover(
+        mut self,
+        callback: impl 'static + Fn(&mut V, u64, bool, &mut Context<V>),
+    ) -> Self {
+        self.on_row_hover = Some(Rc::new(callback));
+        self
+    }
+
+    pub fn on_row_double_click(
+        mut self,
+        callback: impl 'static + Fn(&mut V, u64, &mut Context<V>),
+    ) -> Self {
+        self.on_row_double_click = Some(Rc::new(callback));
+        self
+    }
+
+    pub fn on_row_aux_click(
+        mut self,
+        callback: impl 'static + Fn(&mut V, u64, Point<Pixels>, &mut Window, &mut Context<V>),
+    ) -> Self {
+        self.on_row_aux_click = Some(Rc::new(callback));
+        self
+    }
+}
+
+impl<V: Render> IntoElement for VirtualTable<V> {
+    type Element = Div;
+
+    fn into_element(self) -> Div {
+        let Self {
+            view,
+            id,
+            columns,
+            row_count,
+            colors,
+            render_cells,
+            row_key,
+            render_header,
+            on_header_layout,
+            on_row_hover,
+            on_row_double_click,
+            on_row_aux_click,
+        } = self;
+
+        let mut header = table_row(
+            &columns,
+            columns.iter().enumerate().map(|(index, column)| {
+                let content = match &render_header {
+                    Some(render) => render(column, index),
+                    None => div()
+                        .px(CELL_PADDING)
+                        .child(column.title.clone())
+                        .into_any_element(),
+                };
+                div()
+                    .w_full()
+                    .text_align(column.align)
+                    .whitespace_nowrap()
+                    .child(content)
+                    .into_any_element()
+            }),
+            false,
+        )
+        .h(HEADER_HEIGHT)
+        .text_color(colors.muted_foreground)
+        .border_b_1()
+        .border_color(colors.foreground.alpha(0.06));
+        if let Some(callback) = on_header_layout {
+            header = header.on_children_prepainted(move |bounds, _, _| callback(bounds));
+        }
+
+        div().w_full().child(header).child(VirtualRows {
+            id,
+            row_count,
+            render_row: Box::new(move |index, window, cx| {
+                view.update(cx, |view, cx| {
+                    let key = row_key(view, index, cx);
+                    let cells = render_cells(view, index, window, cx);
+                    assert_eq!(
+                        cells.len(),
+                        columns.len(),
+                        "one cell per table column is required"
+                    );
+                    let mut row = table_row(&columns, cells, true)
+                        .id(("row", key))
+                        .h(ROW_HEIGHT)
+                        .text_color(colors.foreground)
+                        .hover(|style| {
+                            style.bg(colors.surface).rounded(px(12.)).shadow(vec![
+                                BoxShadow::new(
+                                    px(0.),
+                                    ROW_HOVER_SHADOW_OFFSET_Y,
+                                    colors.foreground.alpha(0.1),
+                                )
+                                .blur_radius(ROW_HOVER_SHADOW_BLUR),
+                            ])
+                        });
+                    if let Some(on_row_hover) = &on_row_hover {
                         let on_row_hover = on_row_hover.clone();
-                        cx.listener(move |view, hovered: &bool, _, cx| {
+                        row = row.on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
                             on_row_hover(view, key, *hovered, cx);
-                        })
-                    })
-                    .on_double_click({
+                        }));
+                    }
+                    if let Some(on_row_double_click) = &on_row_double_click {
                         let on_row_double_click = on_row_double_click.clone();
-                        cx.listener(move |view, _, _, cx| on_row_double_click(view, key, cx))
-                    })
-                    .on_aux_click({
+                        row = row.on_double_click(cx.listener(move |view, _, _, cx| {
+                            on_row_double_click(view, key, cx);
+                        }));
+                    }
+                    if let Some(on_row_aux_click) = &on_row_aux_click {
                         let on_row_aux_click = on_row_aux_click.clone();
-                        cx.listener(move |view, event: &ClickEvent, window, cx| {
-                            on_row_aux_click(view, key, event.position(), window, cx);
-                        })
-                    })
-                    .hover(|style| {
-                        style.bg(colors.surface).rounded(px(12.)).shadow(vec![
-                            BoxShadow::new(
-                                px(0.),
-                                ROW_HOVER_SHADOW_OFFSET_Y,
-                                colors.foreground.alpha(0.1),
-                            )
-                            .blur_radius(ROW_HOVER_SHADOW_BLUR),
-                        ])
-                    });
-                row.into_any_element()
-            })
-        }),
-    })
+                        row = row.on_aux_click(cx.listener(
+                            move |view, event: &ClickEvent, window, cx| {
+                                on_row_aux_click(view, key, event.position(), window, cx);
+                            },
+                        ));
+                    }
+                    row.into_any_element()
+                })
+            }),
+        })
+    }
 }
 
 type RenderRow = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement;

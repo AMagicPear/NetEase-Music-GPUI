@@ -12,10 +12,11 @@ use gpui_kit::base::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::base::{Button, ColorTokens, Theme};
 
 use super::{COMMENT_LIMIT, CommentsView, clamp_to_limit, new_input};
-use crate::desktop;
-use crate::ui::components::window_drag_area;
+use crate::desktop::{self, ChildWindow};
+use crate::ui::components::{
+    ChildWindowOptions, child_window_close_button, open_child_window, window_drag_area,
+};
 use crate::ui::events::CommentPublished;
-use crate::ui::theme::PRESSED_ICON_ALPHA;
 
 const WINDOW_SIZE: Size<Pixels> = size(px(420.), px(268.));
 const TITLE_TOP_GAP: Pixels = px(24.);
@@ -33,50 +34,21 @@ pub(in crate::ui) fn open_comment_window(
     comments: Entity<CommentsView>,
     cx: &mut App,
 ) {
-    if let Some(handle) = desktop::comment_window(cx) {
-        // 已经开着了：叫到前面就行。窗口里的评论实体是同一个，内容不用换。
-        let alive = handle
-            .update(cx, |_, window, cx| {
-                cx.activate(true);
-                window.activate_window();
-            })
-            .is_ok();
-        if alive {
-            return;
-        }
-        // 句柄指向的窗口已经没了（主窗口关过一轮），清掉它重新开。
-        desktop::set_comment_window(None, cx);
-    }
-    let parent_bounds = parent.window_bounds().get_bounds();
-    let bounds = Bounds::centered_at(parent_bounds.center(), WINDOW_SIZE);
-    // 多显示器下必须同时传入父窗口的显示器，避免落到主屏。
-    let display_id = parent.display(cx).map(|display| display.id());
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        display_id,
-        titlebar: Some(TitlebarOptions {
-            title: Some(format!("发布评论 - {}", desktop::APP_NAME).into()),
-            appears_transparent: true,
-            ..Default::default()
-        }),
-        app_owns_titlebar_drag: true,
-        window_decorations: desktop::window_decorations(),
-        is_resizable: false,
-        is_minimizable: false,
-        ..Default::default()
-    };
-    match gpui_kit::open_window(options, cx, move |window, cx| {
-        #[cfg(target_os = "macos")]
-        crate::ui::components::hide_traffic_lights(window, true);
-        window.on_window_should_close(cx, |_, cx| {
-            desktop::set_comment_window(None, cx);
-            true
-        });
-        cx.new(|cx| CommentWindow::new(comments, window, cx))
-    }) {
-        Ok((window, _)) => desktop::set_comment_window(Some(window), cx),
-        Err(error) => log::warn!("打开发布评论窗口失败：{error}"),
-    }
+    open_child_window(
+        ChildWindow::Comment,
+        parent,
+        ChildWindowOptions {
+            title: "发布评论",
+            size: WINDOW_SIZE,
+            min_size: None,
+            resizable: false,
+            minimizable: false,
+            hide_minimize_traffic_light: true,
+        },
+        |_, _, _| {},
+        move |window, cx| cx.new(|cx| CommentWindow::new(comments, window, cx)),
+        cx,
+    );
 }
 
 struct CommentWindow {
@@ -133,7 +105,7 @@ impl CommentWindow {
 fn close(window: &mut Window, cx: &mut Context<CommentWindow>) {
     cx.spawn_in(window, async move |_, cx| {
         let _ = cx.update(|window, cx| {
-            desktop::set_comment_window(None, cx);
+            desktop::set_child_window(ChildWindow::Comment, None, cx);
             window.remove_window();
         });
     })
@@ -142,26 +114,7 @@ fn close(window: &mut Window, cx: &mut Context<CommentWindow>) {
 
 /// 没有红绿灯的平台（Windows / Linux）自己画一个关闭按钮。
 fn close_button(colors: ColorTokens) -> impl IntoElement {
-    svg()
-        .path("icons/window/close.svg")
-        .size(px(20.))
-        .absolute()
-        .top(px(24.))
-        .right(px(20.))
-        .flex_none()
-        .cursor_pointer()
-        .text_color(colors.foreground.alpha(0.6))
-        .hover(|style| style.text_color(colors.foreground))
-        .id("comment-window-close")
-        .role(Role::Button)
-        .aria_label("关闭")
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .active(|style| style.text_color(colors.foreground.alpha(PRESSED_ICON_ALPHA)))
-        .on_click(|_, window, cx| {
-            desktop::set_comment_window(None, cx);
-            window.remove_window();
-        })
+    child_window_close_button("comment-window-close", ChildWindow::Comment, colors)
 }
 
 impl Render for CommentWindow {

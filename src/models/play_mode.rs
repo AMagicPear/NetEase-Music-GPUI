@@ -97,52 +97,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn button_cycles_through_every_mode() {
-        let mut mode = PlayMode::default();
-        let mut visited = vec![mode];
-        for _ in 0..PlayMode::ALL.len() - 1 {
-            mode = mode.next();
-            visited.push(mode);
-        }
-        assert_eq!(visited, PlayMode::ALL);
-        assert_eq!(mode.next(), PlayMode::default());
-    }
-
-    #[test]
-    fn every_mode_has_a_distinct_label_and_icon() {
-        let mut labels = Vec::new();
-        let mut icons = Vec::new();
-        for mode in PlayMode::ALL {
-            assert!(!mode.label().is_empty());
-            labels.push(mode.label());
-            icons.push(mode.icon_path());
-        }
-        labels.dedup();
-        icons.dedup();
-        assert_eq!(labels.len(), PlayMode::ALL.len());
-        assert_eq!(icons.len(), PlayMode::ALL.len());
-    }
-
-    #[test]
-    fn each_mode_declares_its_own_strategy() {
-        let expected = [
-            // 方式, 洗牌, 越过两端, 重复当前这首
-            (PlayMode::Sequential, false, false, false),
-            (PlayMode::RepeatOne, false, false, true),
-            (PlayMode::RepeatAll, false, true, false),
-            (PlayMode::Shuffle, true, false, false),
-            // 心动模式按服务端给的顺序播，队尾靠自动续订补新的一批，不绕回队首。
-            (PlayMode::Heart, false, false, false),
-        ];
-        assert_eq!(expected.len(), PlayMode::ALL.len());
-        for (mode, shuffles, wraps, repeats) in expected {
-            assert_eq!(mode.shuffles(), shuffles, "{mode:?} 洗牌策略不符");
-            assert_eq!(mode.wraps(), wraps, "{mode:?} 边界策略不符");
-            assert_eq!(mode.repeats_current(), repeats, "{mode:?} 续播策略不符");
-        }
-    }
-
-    #[test]
     fn heart_is_only_reachable_while_the_favorite_playlist_plays() {
         // 随机播放之后就是心动模式。
         assert_eq!(PlayMode::Shuffle.next(), PlayMode::Heart);

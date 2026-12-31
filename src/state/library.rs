@@ -20,6 +20,7 @@ pub struct MusicLibrary {
     pub liked_song_cache: HashMap<u64, Song>,
     pub user_id: u64,
     generation: u64,
+    collect_request_id: u64,
     pending_likes: HashSet<u64>,
     _account: Option<Subscription>,
 }
@@ -61,6 +62,11 @@ impl MusicLibrary {
             .iter()
             .filter(|playlist| self.user_id != 0 && playlist.creator.user_id == self.user_id)
     }
+    fn next_collect_request_id(&mut self) -> u64 {
+        self.collect_request_id = self.collect_request_id.wrapping_add(1);
+        self.collect_request_id
+    }
+
     pub fn is_liked(&self, id: u64) -> bool {
         self.likes.value().is_some_and(|ids| ids.contains(&id))
     }

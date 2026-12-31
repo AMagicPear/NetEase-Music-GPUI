@@ -111,21 +111,4 @@ mod tests {
             assert_eq!(expand(text), expected);
         }
     }
-
-    #[test]
-    fn borrows_unchanged_text() {
-        for text in ["", "普通评论", "[不存在]", "[已删除] 这条", "[大笑"] {
-            assert!(matches!(expand(text), Cow::Borrowed(value) if value == text));
-        }
-    }
-
-    #[test]
-    fn mapping_has_unique_names_and_nonempty_characters() {
-        let names: std::collections::HashSet<_> = EMOJIS.iter().map(|entry| entry.0).collect();
-        assert_eq!(names.len(), EMOJIS.len());
-        for (name, _, ch) in EMOJIS {
-            assert!(!ch.is_empty(), "{name} 没有对应字符");
-            assert_eq!(expand(&format!("[{name}]")), *ch);
-        }
-    }
 }

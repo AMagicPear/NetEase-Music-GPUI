@@ -129,76 +129,37 @@ mod tests {
     }
 
     #[test]
-    fn sorting_keeps_source_order_and_returns_to_default() {
+    fn sorting_and_filtering_keep_source_order_and_match_subtitles() {
+        let mut daoxiang = song("稻香", "周杰伦", Some("叶惠美"));
+        daoxiang.tns = vec!["dao xiang".into()];
+        daoxiang.alia = vec!["稻香 Theme".into()];
         let songs = vec![
-            Song {
-                id: 1,
-                name: "b".into(),
-                ..Default::default()
-            },
-            Song {
-                id: 2,
-                name: "a".into(),
-                ..Default::default()
-            },
+            song("b", "z", Some("Fearless")),
+            song("a", "y", None),
+            daoxiang,
         ];
-        assert_eq!(song_order(&songs, SongSort::Title, false), [1, 0]);
-        assert_eq!(song_order(&songs, SongSort::Title, true), [0, 1]);
-        assert_eq!(songs[0].id, 1);
+        assert_eq!(song_order(&songs, SongSort::Title, false), [1, 0, 2]);
+        assert_eq!(song_order(&songs, SongSort::Title, true), [2, 0, 1]);
+        assert_eq!(songs[0].name, "b");
+        let matched = vec![0, 2];
+        assert_eq!(
+            sort_indices(matched.clone(), &songs, SongSort::Title, false),
+            [0, 2]
+        );
+        assert_eq!(sort_indices(matched, &songs, SongSort::Title, true), [2, 0]);
         let mut sort = None;
         for _ in 0..4 {
             sort = next_sort(sort, SongSort::Title);
             assert!(sort.is_some());
         }
         assert!(next_sort(sort, SongSort::Title).is_none());
-    }
 
-    #[test]
-    fn keyword_matches_title_artist_and_album_case_insensitively() {
-        let track = song("Sunny Day", "Taylor Swift", Some("Fearless"));
-        assert!(song_matches(&track, "sunny"));
-        assert!(song_matches(&track, "taylor"));
-        assert!(song_matches(&track, "fearless"));
-        // 专辑缺失不应 panic，只是不命中。
-        assert!(!song_matches(&song("a", "b", None), "fearless"));
-        assert!(!song_matches(&track, "周"));
-    }
-
-    #[test]
-    fn sorting_a_filtered_subset_only_reorders_matched_rows() {
-        let songs = vec![
-            song("b", "z", None),
-            song("a", "y", None),
-            song("c", "x", None),
-        ];
-        let matched: Vec<usize> = (0..songs.len()).filter(|&index| index != 1).collect();
-        // 排序只在筛出来的下标里重排，结果就是全量排序去掉被滤掉的那行 ——
-        // 被滤掉的歌不会因为换排序又冒回来。
-        assert_eq!(song_order(&songs, SongSort::Title, false), [1, 0, 2]);
-        assert_eq!(
-            sort_indices(matched.clone(), &songs, SongSort::Title, false),
-            [0, 2]
-        );
-        assert_eq!(sort_indices(matched, &songs, SongSort::Title, true), [2, 0]);
-    }
-
-    /// `tns`（音译）和 `alia`（别名）会显示成标题的副标题，用户看得见就一定会搜它。
-    /// 「稻香」的副标题是 `（daoxiang）`，所以 `daoxiang` 必须能搜到它。
-    #[test]
-    fn keyword_also_matches_the_rendered_subtitle() {
-        let mut track = song("稻香", "周杰伦", Some("叶惠美"));
-        track.tns = vec!["dao xiang".into()];
-        track.alia = vec!["稻香 Theme".into()];
-
-        // 标题 / 歌手 / 专辑照旧。
-        assert!(song_matches(&track, "稻香"));
-        assert!(song_matches(&track, "周杰伦"));
-        assert!(song_matches(&track, "叶惠美"));
-        // 副标题里的命中也算，大小写不敏感。
-        assert!(song_matches(&track, "xiang"));
-        assert!(song_matches(&track, "dao"));
-        assert!(song_matches(&track, "theme"));
-        assert!(!song_matches(&track, "不存在"));
+        assert!(song_matches(&songs[0], "fearless"));
+        assert!(!song_matches(&songs[1], "fearless"));
+        assert!(song_matches(&songs[2], "周杰伦"));
+        assert!(song_matches(&songs[2], "xiang"));
+        assert!(song_matches(&songs[2], "theme"));
+        assert!(!song_matches(&songs[2], "不存在"));
     }
 
     #[test]

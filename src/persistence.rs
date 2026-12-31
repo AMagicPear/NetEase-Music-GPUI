@@ -22,9 +22,16 @@ struct WriterOwner {
     worker: Arc<Writer>,
 }
 
+fn lock_writer(writer: &Writer) -> std::sync::MutexGuard<'_, WriterState> {
+    writer
+        .state
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 impl Drop for WriterOwner {
     fn drop(&mut self) {
-        self.worker.state.lock().unwrap().stopping = true;
+        lock_writer(&self.worker).stopping = true;
         self.worker.changed.notify_all();
     }
 }
@@ -48,10 +55,10 @@ pub struct PlaybackState {
     #[serde(default)]
     pub heart: Option<crate::playback::HeartSession>,
     pub playlist_id: u64,
-    pub queue: Vec<Song>,
+    pub queue: Arc<Vec<Song>>,
     /// 与 queue 平行的原始位置；旧缓存缺失时沿用已保存顺序。
     #[serde(default)]
-    pub queue_order: Vec<usize>,
+    pub queue_order: Arc<Vec<usize>>,
     pub song_id: u64,
     /// 精确恢复重复歌曲所在的队列项；旧缓存仍按 song_id 查找。
     #[serde(default)]
@@ -67,39 +74,45 @@ pub struct PlaybackState {
 
 impl Persistence {
     pub fn new() -> io::Result<Self> {
-        let directory =
-            if cfg!(target_os = "macos") {
+        #[cfg(target_os = "macos")]
+        let (directory, cache_directory) = {
+            let home =
                 PathBuf::from(std::env::var_os("HOME").ok_or_else(|| {
                     io::Error::new(io::ErrorKind::NotFound, "HOME 环境变量不存在")
-                })?)
-                .join("Library/Application Support/NeteaseMusicGpui")
-            } else if cfg!(target_os = "windows") {
-                PathBuf::from(std::env::var_os("APPDATA").ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "APPDATA 环境变量不存在")
-                })?)
-                .join("NeteaseMusicGpui")
-            } else {
-                PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap_or_else(|| {
-                    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-                        .join(".local/share")
-                        .into_os_string()
-                }))
-                .join("netease-music-gpui")
-            };
-        let cache_directory = if cfg!(target_os = "macos") {
-            PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Caches/NeteaseMusicGpui")
-        } else if cfg!(target_os = "windows") {
-            std::env::var_os("LOCALAPPDATA")
+                })?);
+            (
+                home.join("Library/Application Support/NeteaseMusicGpui"),
+                home.join("Library/Caches/NeteaseMusicGpui"),
+            )
+        };
+        #[cfg(target_os = "windows")]
+        let (directory, cache_directory) = {
+            let directory = PathBuf::from(std::env::var_os("APPDATA").ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "APPDATA 环境变量不存在")
+            })?)
+            .join("NeteaseMusicGpui");
+            let cache_directory = std::env::var_os("LOCALAPPDATA")
                 .map(PathBuf::from)
                 .map(|path| path.join("NeteaseMusicGpui/Cache"))
-                .unwrap_or_else(|| directory.join("cache"))
-        } else {
-            PathBuf::from(std::env::var_os("XDG_CACHE_HOME").unwrap_or_else(|| {
+                .unwrap_or_else(|| directory.join("cache"));
+            (directory, cache_directory)
+        };
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let (directory, cache_directory) = {
+            let directory = PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap_or_else(|| {
                 PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
-                    .join(".cache")
+                    .join(".local/share")
                     .into_os_string()
             }))
-            .join("netease-music-gpui")
+            .join("netease-music-gpui");
+            let cache_directory =
+                PathBuf::from(std::env::var_os("XDG_CACHE_HOME").unwrap_or_else(|| {
+                    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                        .join(".cache")
+                        .into_os_string()
+                }))
+                .join("netease-music-gpui");
+            (directory, cache_directory)
         };
         let mut persistence = Self::at(directory);
         persistence.cache_directory = cache_directory;
@@ -181,16 +194,21 @@ impl Persistence {
 
     /// 入队一份最新状态；不阻塞调用方，磁盘写入由后台线程完成。
     pub fn request_playback(&self, state: PlaybackState) {
-        let mut slot = self.writer.worker.state.lock().unwrap();
+        let mut slot = lock_writer(&self.writer.worker);
         slot.pending = Some(state);
         self.writer.worker.changed.notify_all();
     }
 
     /// 等待已入队的状态全部落盘。仅在退出（Drop）时调用。
     pub fn flush(&self) {
-        let mut slot = self.writer.worker.state.lock().unwrap();
+        let mut slot = lock_writer(&self.writer.worker);
         while slot.pending.is_some() || slot.writing {
-            slot = self.writer.worker.changed.wait(slot).unwrap();
+            slot = self
+                .writer
+                .worker
+                .changed
+                .wait(slot)
+                .unwrap_or_else(|error| error.into_inner());
         }
     }
 }
@@ -198,20 +216,23 @@ impl Persistence {
 fn write_loop(directory: PathBuf, writer: Arc<Writer>) {
     loop {
         let state = {
-            let mut slot = writer.state.lock().unwrap();
+            let mut slot = lock_writer(&writer);
             while slot.pending.is_none() && !slot.stopping {
-                slot = writer.changed.wait(slot).unwrap();
+                slot = writer
+                    .changed
+                    .wait(slot)
+                    .unwrap_or_else(|error| error.into_inner());
             }
-            if slot.pending.is_none() {
+            let Some(state) = slot.pending.take() else {
                 return;
-            }
+            };
             slot.writing = true;
-            slot.pending.take().unwrap()
+            state
         };
         if let Err(error) = write_playback(&directory, &state) {
             log::warn!("保存播放缓存失败：{error}");
         }
-        let mut slot = writer.state.lock().unwrap();
+        let mut slot = lock_writer(&writer);
         slot.writing = false;
         writer.changed.notify_all();
     }
@@ -325,14 +346,14 @@ mod tests {
         let state = PlaybackState {
             heart: None,
             playlist_id: 42,
-            queue: vec![Song {
+            queue: Arc::new(vec![Song {
                 id: 7,
                 name: "测试歌曲".into(),
                 ..Default::default()
-            }],
+            }]),
             song_id: 7,
             queue_cursor: Some(0),
-            queue_order: vec![0],
+            queue_order: Arc::new(vec![0]),
             position: Duration::from_secs(13),
             mode: PlayMode::Shuffle,
             quality: AudioQualityLevel::Lossless,
@@ -386,10 +407,10 @@ mod tests {
         remaining.request_playback(PlaybackState {
             heart: None,
             playlist_id: 1,
-            queue: Vec::new(),
+            queue: Arc::new(Vec::new()),
             song_id: 2,
             queue_cursor: None,
-            queue_order: Vec::new(),
+            queue_order: Arc::new(Vec::new()),
             position: Duration::ZERO,
             mode: PlayMode::Sequential,
             quality: AudioQualityLevel::Standard,

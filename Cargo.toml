@@ -16,9 +16,9 @@ gpui-kit = { version = "=0.9.1", default-features = false, features = [
 # 分支 fix/captcha-login-and-deps：修了验证码登录 password 字段的 bug（upstream issue #5）
 # 并把 rand/base64/md-5 升级到与主项目一致的版本去重。上游合并后可切回官方仓库。
 ncm-api-rs = { path = "vendor/ncm-api-rs" }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 serde_json = "1"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 time = { version = "0.3", features = ["local-offset"] }
 # 跟随 ncm-api-rs 的 reqwest 0.12
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }

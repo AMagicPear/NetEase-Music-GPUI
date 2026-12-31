@@ -5,6 +5,13 @@ use serde::{Deserialize, Serialize};
 
 use super::AudioQualityLevel;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LyricLine {
+    pub time: Duration,
+    pub text: String,
+    pub translation: Option<String>,
+}
+
 /// 歌曲详情、歌单 tracks 和每日推荐歌曲使用的字段。
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

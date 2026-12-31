@@ -4,20 +4,31 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_kit::base::{Button, ColorTokens, Scrollbar, ScrollbarMode, Theme};
 
-use crate::models::{Playlist, Song};
+use crate::models::Playlist;
 use crate::playback::{PlaybackController, PlaybackEvent};
 use crate::state::library::MusicLibrary;
 use crate::state::search_results::SearchResults;
 use crate::ui::assets::{track_cover_image, track_cover_url};
 use crate::ui::components::{
-    ACTION_BUTTON_HEIGHT, CELL_PADDING, DURATION_COLUMN_WIDTH, KeepRowHover, LIKE_COLUMN_WIDTH,
-    PAGE_SIDE_PADDING, PlayingIndicator, ROW_HEIGHT, SECONDARY_FONT_WEIGHT, SongDisplay, TabBar,
-    TabChanged, TabItem, TableColumn, artist_label, centered_empty, hovered_row_after,
-    index_column_width, like_icon_path, play_all_button, play_count_label, quality_badge_path,
-    row_hover_icon, spinner, title_with_subtitle, virtual_table,
+    ACTION_BUTTON_HEIGHT, PAGE_SIDE_PADDING, PlayingIndicator, ROW_HEIGHT, SECONDARY_FONT_WEIGHT,
+    SongDisplay, SongRowIds, SongRowProps, TabBar, TabChanged, TabItem, TableColumn, VirtualTable,
+    centered_empty, hovered_row_after, index_column_width, play_all_button, play_count_label,
+    song_row_cells, song_table_columns, spinner,
 };
 use crate::ui::events::{Navigate, NavigationBus};
-use crate::ui::theme::{DOLPHIN_FAMILY, IconSize};
+use crate::ui::theme::DOLPHIN_FAMILY;
+
+const SEARCH_ROW_IDS: SongRowIds = SongRowIds {
+    play_wrap: "search-select-song",
+    play_icon: "search-song-play",
+    pause_wrap: "search-pause-song",
+    pause_icon: "search-song-pause",
+    download: "search-song-download",
+    collect: "search-song-collect",
+    comment: "search-song-comment",
+    more: "search-song-more",
+    like: "search-song-like",
+};
 
 /// 歌单表「歌曲数」「播放量」的固定宽度。两列内容最长是「1234万」「1163首」
 /// （约 44px），给到 56px 留一点余量；再宽只会挤占标题和创建者的弹性空间，
@@ -57,8 +68,8 @@ const SEARCH_TABS: [(SearchTab, &str); 10] = [
 /// 单曲 tab 的下标：只有它带「播放全部」。
 const SONG_TAB: usize = 1;
 
-/// 搜索结果页。和歌单详情页一样只是「一个用 `virtual_table` 的列表页」，两者互不依赖：
-/// 共用的表格长相和行内零件都在 `components::virtual_table` 里。
+/// 搜索结果页。和歌单详情页一样只是「一个用 `VirtualTable` 的列表页」，两者互不依赖：
+/// 共用的表格长相和行内零件都在 `components::virtual_table` / `components::song_table` 里。
 ///
 /// 布局上的区别：这里整页不滚动，搜索词标题和分类 tab 常驻，只有表格区域滚动。
 pub struct SearchPage {
@@ -73,23 +84,12 @@ pub struct SearchPage {
     _playback_subscription: Subscription,
     columns: Rc<Vec<TableColumn>>,
     playlist_columns: Rc<Vec<TableColumn>>,
+    song_display: Vec<SongDisplay>,
     /// 表格区域自己的滚动位置。只包住表格，不包标题和 tab。
     table_scroll: ScrollHandle,
     /// hover 中的行，用 id 标记，不随列表刷新错位。
     hovered_row: Option<u64>,
     playing_indicator: PlayingIndicator,
-}
-
-/// 单曲 / 综合的列定义。搜索结果不做排序，表头就是纯文字。
-/// 序号列宽跟着行数算（和歌单页同一个函数），两边的序号列才一样宽。
-fn table_columns(row_count: usize) -> Rc<Vec<TableColumn>> {
-    Rc::new(vec![
-        TableColumn::new("#", Some(index_column_width(row_count))).align_right(),
-        TableColumn::new("标题", None).weight(0.65),
-        TableColumn::new("专辑", None).weight(0.35),
-        TableColumn::new("喜欢", Some(LIKE_COLUMN_WIDTH)),
-        TableColumn::new("时长", Some(DURATION_COLUMN_WIDTH)),
-    ])
 }
 
 /// 歌单的列定义，与官方客户端一致。
@@ -140,7 +140,9 @@ impl SearchPage {
             }
             // 序号列宽跟着行数走，结果换了要重新算一遍列定义。
             let results = results.read(cx);
-            this.columns = table_columns(results.songs().len());
+            let songs = results.songs();
+            this.song_display = songs.iter().map(SongDisplay::new).collect();
+            this.columns = song_table_columns(songs.len(), 0.35);
             this.playlist_columns = playlist_table_columns(results.playlists().len());
             cx.notify();
         });
@@ -151,6 +153,15 @@ impl SearchPage {
                 cx.notify();
             }
         });
+        let (song_count, playlist_count, song_display) = {
+            let results = results.read(cx);
+            let songs = results.songs();
+            (
+                songs.len(),
+                results.playlists().len(),
+                songs.iter().map(SongDisplay::new).collect(),
+            )
+        };
         Self {
             results,
             _results_subscription: results_subscription,
@@ -160,8 +171,9 @@ impl SearchPage {
             library,
             playback,
             _playback_subscription: playback_subscription,
-            columns: table_columns(0),
-            playlist_columns: playlist_table_columns(0),
+            columns: song_table_columns(song_count, 0.35),
+            playlist_columns: playlist_table_columns(playlist_count),
+            song_display,
             table_scroll: ScrollHandle::default(),
             hovered_row: None,
             playing_indicator,
@@ -375,63 +387,44 @@ impl SearchPage {
     }
 
     fn song_table(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        virtual_table(
+        VirtualTable::new(
             cx.entity(),
             "search-songs",
             self.columns.clone(),
             self.results.read(cx).songs().len(),
             |this, index, _, cx| this.song_cells(index, cx),
             |this, index, cx| this.results.read(cx).songs()[index].id,
-            |column, _| {
-                div()
-                    .px(CELL_PADDING)
-                    .child(column.title.clone())
-                    .into_any_element()
-            },
-            |_| {},
-            |this, key, hovered, cx| this.set_hovered_row(key, hovered, cx),
-            |this, key, cx| this.play_from(key, cx),
-            // 行上右键与歌单页一致：弹出同一份歌曲原生菜单。
-            |this, key, position, window, cx| {
-                let Some(song) = this
-                    .results
-                    .read(cx)
-                    .songs()
-                    .iter()
-                    .find(|song| song.id == key)
-                    .cloned()
-                else {
-                    return;
-                };
-                crate::ui::components::show_song_menu(position, song, window, cx)
-            },
             cx,
         )
+        .on_row_hover(|this, key, hovered, cx| this.set_hovered_row(key, hovered, cx))
+        .on_row_double_click(|this, key, cx| this.play_from(key, cx))
+        .on_row_aux_click(|this, key, position, window, cx| {
+            let Some(song) = this
+                .results
+                .read(cx)
+                .songs()
+                .iter()
+                .find(|song| song.id == key)
+                .cloned()
+            else {
+                return;
+            };
+            crate::ui::components::show_song_menu(position, song, window, cx)
+        })
         .into_any_element()
     }
 
     fn playlist_table(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        virtual_table(
+        VirtualTable::new(
             cx.entity(),
             "search-playlists",
             self.playlist_columns.clone(),
             self.results.read(cx).playlists().len(),
             |this, index, _, cx| this.playlist_cells(index, cx),
             |this, index, cx| this.results.read(cx).playlists()[index].id,
-            |column, _| {
-                div()
-                    .px(CELL_PADDING)
-                    .child(column.title.clone())
-                    .into_any_element()
-            },
-            |_| {},
-            |this, key, hovered, cx| this.set_hovered_row(key, hovered, cx),
-            |_, _, _| {},
-            // 歌单行还没有对应的原生菜单（官方客户端给的是「分享 / 收藏」），
-            // 先不接右键，等菜单真做好了再挂上。
-            |_, _, _, _, _| {},
             cx,
         )
+        .on_row_hover(|this, key, hovered, cx| this.set_hovered_row(key, hovered, cx))
         .into_any_element()
     }
 
@@ -559,195 +552,27 @@ impl SearchPage {
         );
     }
 
-    fn song_cells(&mut self, index: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let colors = Theme::global(cx).tokens.colors;
-        let library = self.library.read(cx);
-        let song = self.results.read(cx).songs()[index].clone();
-        let display = SongDisplay::new(&song);
-        let song_id = song.id;
-        let liked = library.is_liked(song_id);
-        // 播放指示渲染时现读快照：变化由 PlaybackEvent::SnapshotChanged 触发重绘，
-        // 不再本地存一份元组镜像。
-        let playback = self.playback.read(cx);
-        let snapshot = playback.snapshot();
-        let current_song_id = snapshot.current_song.as_ref().map(|song| song.id);
-        let is_playing = snapshot.is_playing;
-        let play_requested = playback.is_play_requested();
-        let is_current_song = current_song_id == Some(song_id);
-        let hovered = self.hovered_row == Some(song_id);
-        // 序号格的固定部分：两种内容（序号 / 播放键）共用同一套宽度和对齐方式。
-        let index_cell = div()
-            .w_full()
-            .flex()
-            .justify_end()
-            .whitespace_nowrap()
-            .font_family(DOLPHIN_FAMILY);
-        vec![
-            if is_current_song && play_requested && hovered {
-                index_cell
-                    .child(
-                        div()
-                            .id(("search-pause-song", song_id))
-                            .keep_row_hover()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.playback.update(cx, |playback, cx| playback.pause(cx));
-                            }))
-                            .child(row_hover_icon(
-                                ("search-song-pause", song_id),
-                                "icons/pause.svg",
-                                "暂停",
-                                px(20.),
-                                colors,
-                            )),
-                    )
-                    .into_any_element()
-            } else if hovered || (is_current_song && !play_requested) {
-                // hover 时序号让位给播放键
-                index_cell
-                    .child(
-                        div()
-                            .id(("search-select-song", song_id))
-                            .keep_row_hover()
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.play_from(song_id, cx)),
-                            )
-                            .child(row_hover_icon(
-                                ("search-song-play", song_id),
-                                "icons/play.svg",
-                                "播放",
-                                px(20.),
-                                colors,
-                            )),
-                    )
-                    .into_any_element()
-            } else if is_current_song && is_playing {
-                // 与歌单、日推共用同一个播放动效。
-                index_cell
-                    .child(self.playing_indicator.anchor())
-                    .into_any_element()
-            } else {
-                index_cell
-                    .text_color(colors.muted_foreground)
-                    .child(format!("{:02}", index + 1))
-                    .into_any_element()
+    fn song_cells(&self, index: usize, cx: &Context<Self>) -> Vec<AnyElement> {
+        let results = self.results.read(cx);
+        let song = &results.songs()[index];
+        let display = &self.song_display[index];
+        let hovered = self.hovered_row == Some(song.id);
+        song_row_cells(
+            SongRowProps {
+                ids: SEARCH_ROW_IDS,
+                index,
+                song,
+                display,
+                hovered,
+                // 搜索页的「命中」是服务端的模糊匹配，没有用户输入关键词可标。
+                keyword: "",
+                playing_indicator: &self.playing_indicator,
+                playback: &self.playback,
+                library: &self.library,
             },
-            self.song_title_cell(&song, &display, is_current_song, colors),
-            div()
-                .truncate()
-                .font_weight(SECONDARY_FONT_WEIGHT)
-                .text_color(if song.al.name.is_some() {
-                    colors.secondary_foreground
-                } else {
-                    colors.foreground.alpha(0.45)
-                })
-                .child(display.album.clone())
-                .into_any_element(),
-            // 裸 SVG：已喜欢是实心红心，未喜欢是勾线灰心。
-            svg()
-                .path(like_icon_path(liked))
-                .size(IconSize::Small.pixels())
-                .text_color(if liked {
-                    colors.primary
-                } else {
-                    colors.foreground.alpha(0.6)
-                })
-                .hover(move |style| {
-                    if liked {
-                        style.text_color(colors.primary.alpha(0.88))
-                    } else {
-                        style.text_color(colors.foreground)
-                    }
-                })
-                .id(("search-song-like", song_id))
-                .aria_label(if liked { "已喜欢" } else { "未喜欢" })
-                .keep_row_hover()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.library
-                        .update(cx, |library, cx| library.toggle_like(song.clone(), cx));
-                }))
-                .into_any_element(),
-            div()
-                .font_weight(SECONDARY_FONT_WEIGHT)
-                .text_color(colors.foreground.alpha(0.45))
-                .child(display.duration.clone())
-                .into_any_element(),
-        ]
-    }
-
-    /// 标题单元格：封面 + 标题/歌手两行 + hover 时的操作区，视觉与歌单页一致。
-    fn song_title_cell(
-        &self,
-        song: &Song,
-        display: &SongDisplay,
-        is_current_song: bool,
-        colors: ColorTokens,
-    ) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .min_w(px(0.))
-            .child(
-                div()
-                    .size(px(36.))
-                    .flex_none()
-                    .rounded(px(4.))
-                    .overflow_hidden()
-                    .bg(colors.muted)
-                    .when_some(display.cover.clone(), |cover, source| {
-                        // GPUI 的 overflow_hidden 按矩形裁剪，圆角需要直接设置在图片上。
-                        cover.child(
-                            img(track_cover_image(source))
-                                .size_full()
-                                .rounded(px(4.))
-                                .object_fit(ObjectFit::Cover),
-                        )
-                    }),
-            )
-            .child(
-                // 文字保持 flex_1 + min_w(0)，空间不足时截断文字，不改变列宽。
-                div().min_w(px(0.)).flex_1().flex().items_center().child(
-                    div()
-                        .min_w(px(0.))
-                        .flex_1()
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .text_color(if is_current_song {
-                                    colors.primary
-                                } else {
-                                    colors.foreground
-                                })
-                                .truncate()
-                                // 搜索页的「命中」是服务端的模糊匹配，没有用户输入的
-                                // 关键词可标，所以传空串只保留副标题样式。
-                                .child(title_with_subtitle(display, "", colors)),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .min_w(px(0.))
-                                .when_some(song.best_quality_level(), |row, level| {
-                                    row.child(img(quality_badge_path(level)).h(px(13.)).flex_none())
-                                })
-                                .child(
-                                    div()
-                                        .min_w(px(0.))
-                                        .truncate()
-                                        .font_weight(SECONDARY_FONT_WEIGHT)
-                                        .text_color(if is_current_song {
-                                            colors.primary
-                                        } else {
-                                            colors.muted_foreground
-                                        })
-                                        .child(artist_label(song, "", colors)),
-                                ),
-                        ),
-                ),
-            )
-            .into_any_element()
+            |this: &mut Self, song_id, cx| this.play_from(song_id, cx),
+            cx,
+        )
     }
 }
 

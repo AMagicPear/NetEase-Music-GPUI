@@ -20,9 +20,20 @@ pub struct MessagesStore {
 
 impl MessagesStore {
     pub fn new(account: Entity<AccountState>, cx: &mut Context<Self>) -> Self {
-        let user_id = account.read(cx).profile.user_id;
+        let user_id = {
+            let account = account.read(cx);
+            if account.loading {
+                0
+            } else {
+                account.profile.user_id
+            }
+        };
         let subscription = cx.observe(&account, |this, account, cx| {
-            let id = account.read(cx).profile.user_id;
+            let account = account.read(cx);
+            if account.loading {
+                return;
+            }
+            let id = account.profile.user_id;
             if this.user_id == id {
                 return;
             }

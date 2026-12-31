@@ -42,7 +42,6 @@ pub struct MainContent {
     sidebar: Entity<SidebarPage>,
     search_input: Entity<InputState>,
     user_profile: Entity<AccountState>,
-    login_window: Option<AnyWindowHandle>,
     profile_menu_open: bool,
     account_id: u64,
     /// 占位页面长期持有；业务页面在下面单独注入依赖。
@@ -87,8 +86,7 @@ impl MainContent {
             &sidebar,
             window,
             |this, _, _: &LoginRequested, window, cx| {
-                this.login_window =
-                    login::open(window, this.user_profile.clone(), this.login_window, cx);
+                login::open(window, this.user_profile.clone(), cx);
             },
         );
         // 吸顶编辑框要按自己的屏幕位置从这份渐变里取色，所以两边共用同一个句柄。
@@ -216,7 +214,6 @@ impl MainContent {
             sidebar,
             search_input,
             user_profile,
-            login_window: None,
             profile_menu_open: false,
             account_id: 0,
             pages,
@@ -270,8 +267,7 @@ impl MainContent {
             (library.user_id, library.random_liked_song())
         };
         if user_id == 0 {
-            self.login_window =
-                login::open(window, self.user_profile.clone(), self.login_window, cx);
+            login::open(window, self.user_profile.clone(), cx);
             return;
         }
         let started = self
@@ -473,8 +469,7 @@ impl MainContent {
                             cx.notify();
                         }
                     } else {
-                        this.login_window =
-                            login::open(window, this.user_profile.clone(), this.login_window, cx);
+                        login::open(window, this.user_profile.clone(), cx);
                     }
                     cx.stop_propagation();
                 }),
@@ -733,9 +728,10 @@ impl Render for MainContent {
                                         ContentPage::FavoriteMusic | ContentPage::Playlist(_)
                                     ),
                                 |content| {
-                                    content.child(self.playlist_page.update(cx, |page, cx| {
-                                        page.floating_header(self.playlist_backdrop.clone(), cx)
-                                    }))
+                                    content.child(self.playlist_page.read(cx).floating_header(
+                                        self.playlist_page.clone(),
+                                        self.playlist_backdrop.clone(),
+                                    ))
                                 },
                             )
                             // 滚动条放在外层，避免它的边界被计入滚动内容高度。
@@ -778,7 +774,7 @@ impl Render for MainContent {
 impl MainContent {
     /// 播放指示留在外层：它按页面内容区的裁剪框绘制（见 `PlayingIndicator`），
     /// 画不进滚动条那一条，没有遮挡问题，所以不必跟着悬浮页头搬进页面区。
-    pub(super) fn song_list_overlays(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn song_list_overlays(&self, cx: &App) -> Option<Div> {
         matches!(
             self.active_page,
             ContentPage::FavoriteMusic

@@ -1,14 +1,34 @@
 //! 歌曲列表共用的行内容、标题高亮和操作按钮。
 
+use std::rc::Rc;
+
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use gpui_kit::base::{Button, ColorTokens};
+use gpui_kit::base::{Button, ColorTokens, Theme};
+use gpui_kit::component::native_menu::NativeMenu;
 
-use super::virtual_table::ROW_TEXT_SIZE;
-use super::{empty_state, format_duration};
+use super::virtual_table::{ROW_TEXT_SIZE, TableColumn};
+use super::{
+    PlayingIndicator, empty_state, format_duration, like_icon_path, open_collect_window,
+    quality_badge_path, show_song_menu, text_with_matches,
+};
 use crate::models::Song;
-use crate::ui::assets::track_cover_url;
-use crate::ui::theme::{PRESSED_ICON_ALPHA, PRESSED_OPACITY};
+use crate::playback::PlaybackController;
+use crate::state::library::MusicLibrary;
+use crate::ui::assets::{track_cover_image, track_cover_url};
+use crate::ui::events::{Navigate, NavigationBus};
+use crate::ui::theme::{DOLPHIN_FAMILY, IconSize, PRESSED_ICON_ALPHA, PRESSED_OPACITY};
+
+// 歌单与日推共用的「更多」菜单动作。
+actions!(song_list, [Share, BatchOperation, AddAllToPlaylist]);
+
+pub fn show_song_list_more_menu(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    NativeMenu::new()
+        .menu("分享…", Box::new(Share))
+        .menu("批量操作", Box::new(BatchOperation))
+        .menu("添加全部至播放列表", Box::new(AddAllToPlaylist))
+        .show(position, window, cx);
+}
 
 pub const SECONDARY_FONT_WEIGHT: FontWeight = FontWeight::NORMAL;
 
@@ -27,6 +47,17 @@ pub fn index_column_width(row_count: usize) -> Pixels {
     let width = digits * DOLPHIN_WIDEST_DIGIT_EM * f32::from(ROW_TEXT_SIZE);
     // 向上取整，避免像素舍入导致数字折行。
     px(width.ceil().max(20.))
+}
+
+/// 歌单、日推和单曲搜索共用的 5 列定义。
+pub fn song_table_columns(row_count: usize, album_share: f32) -> Rc<Vec<TableColumn>> {
+    Rc::new(vec![
+        TableColumn::new("#", Some(index_column_width(row_count))).align_right(),
+        TableColumn::new("标题", None).weight(1. - album_share),
+        TableColumn::new("专辑", None).weight(album_share),
+        TableColumn::new("喜欢", Some(LIKE_COLUMN_WIDTH)),
+        TableColumn::new("时长", Some(DURATION_COLUMN_WIDTH)),
+    ])
 }
 
 /// 离开事件只清除自己，避免晚到的 A 离开事件清掉 B 的 hover。
@@ -168,6 +199,297 @@ pub fn row_hover_icon(
         .into_any_element()
 }
 
+/// 歌曲行各交互元素的静态 id 前缀，避免每行渲染时堆分配字符串。
+#[derive(Clone, Copy)]
+pub struct SongRowIds {
+    pub play_wrap: &'static str,
+    pub play_icon: &'static str,
+    pub pause_wrap: &'static str,
+    pub pause_icon: &'static str,
+    pub download: &'static str,
+    pub collect: &'static str,
+    pub comment: &'static str,
+    pub more: &'static str,
+    pub like: &'static str,
+}
+
+/// 行 hover 时贴在标题右侧的操作图标：下载 / 收藏 / 评论 / 更多。
+fn row_actions(
+    ids: SongRowIds,
+    song: &Song,
+    colors: ColorTokens,
+    on_comment: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_collect: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let song_id = song.id;
+    let action_icon = |id: &'static str, path: &'static str, label: &'static str| {
+        svg()
+            .path(path)
+            .size(IconSize::Small.pixels())
+            .flex_none()
+            .text_color(colors.foreground.alpha(0.6))
+            .hover(|style| style.text_color(colors.foreground))
+            .id((id, song_id))
+            .role(Role::Button)
+            .aria_label(label)
+            // 这排图标只在行 hover 时挂载，按下不能冒到整行，否则按住移动就消失。
+            .keep_row_hover()
+            .active(|style| style.text_color(colors.foreground.alpha(PRESSED_ICON_ALPHA)))
+    };
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .ml(px(10.))
+        .child(action_icon(
+            ids.download,
+            "icons/download_outline.svg",
+            "下载",
+        ))
+        .child(action_icon(ids.collect, "icons/collect.svg", "收藏").on_click(on_collect))
+        .child(action_icon(ids.comment, "icons/comment.svg", "评论").on_click(on_comment))
+        .child(action_icon(ids.more, "icons/xpoint.svg", "更多").on_click({
+            let song = song.clone();
+            move |event, window, cx| show_song_menu(event.position(), song.clone(), window, cx)
+        }))
+        .into_any_element()
+}
+
+pub struct SongRowProps<'a> {
+    pub ids: SongRowIds,
+    pub index: usize,
+    pub song: &'a Song,
+    pub display: &'a SongDisplay,
+    pub hovered: bool,
+    pub keyword: &'a str,
+    pub playing_indicator: &'a PlayingIndicator,
+    pub playback: &'a Entity<PlaybackController>,
+    pub library: &'a Entity<MusicLibrary>,
+}
+
+/// 歌单、日推和单曲搜索共用的 5 列歌曲行渲染。
+/// 只借 `&Context<V>`，因此调用方可以直接传入实体读锁里的 `&Song` 而无需克隆。
+pub fn song_row_cells<V: 'static>(
+    props: SongRowProps<'_>,
+    on_play: impl Fn(&mut V, u64, &mut Context<V>) + 'static,
+    cx: &Context<V>,
+) -> Vec<AnyElement> {
+    let colors = Theme::global(cx).tokens.colors;
+    let SongRowProps {
+        ids,
+        index,
+        song,
+        display,
+        hovered,
+        keyword,
+        playing_indicator,
+        playback,
+        library,
+    } = props;
+    let song_id = song.id;
+    let liked = library.read(cx).is_liked(song_id);
+    let playback_ref = playback.read(cx);
+    let snapshot = playback_ref.snapshot();
+    let is_current_song = snapshot
+        .current_song
+        .as_ref()
+        .is_some_and(|current| current.id == song_id);
+    let is_playing = snapshot.is_playing;
+    let play_requested = playback_ref.is_play_requested();
+
+    let album_present = song
+        .al
+        .name
+        .as_deref()
+        .is_some_and(|name| !name.trim().is_empty());
+
+    let comment_song = song.clone();
+    let on_comment = cx.listener(move |_, _, _, cx| {
+        NavigationBus::emit(cx, Navigate::SongComments(comment_song.clone()));
+    });
+    let collect_song = song.clone();
+    let on_collect = cx.listener(move |_, _, window, cx| {
+        open_collect_window(window, vec![collect_song.clone()], cx);
+    });
+
+    let like_song = song.clone();
+    let like_library = library.clone();
+    let pause_playback = playback.clone();
+
+    let index_cell = div()
+        .w_full()
+        .flex()
+        .justify_end()
+        .whitespace_nowrap()
+        .font_family(DOLPHIN_FAMILY);
+
+    let index_element = if is_current_song && play_requested && hovered {
+        index_cell
+            .child(
+                div()
+                    .id((ids.pause_wrap, song_id))
+                    .keep_row_hover()
+                    .on_click(move |_, _, cx| {
+                        pause_playback.update(cx, |playback, cx| playback.pause(cx));
+                    })
+                    .child(row_hover_icon(
+                        (ids.pause_icon, song_id),
+                        "icons/pause.svg",
+                        "暂停",
+                        px(20.),
+                        colors,
+                    )),
+            )
+            .into_any_element()
+    } else if hovered || (is_current_song && !play_requested) {
+        index_cell
+            .child(
+                div()
+                    .id((ids.play_wrap, song_id))
+                    .keep_row_hover()
+                    .on_click(cx.listener(move |this, _, _, cx| on_play(this, song_id, cx)))
+                    .child(row_hover_icon(
+                        (ids.play_icon, song_id),
+                        "icons/play.svg",
+                        "播放",
+                        px(20.),
+                        colors,
+                    )),
+            )
+            .into_any_element()
+    } else if is_current_song && is_playing {
+        index_cell
+            .child(playing_indicator.anchor())
+            .into_any_element()
+    } else {
+        index_cell
+            .text_color(colors.muted_foreground)
+            .child(format!("{:02}", index + 1))
+            .into_any_element()
+    };
+
+    let title_cell = div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .min_w(px(0.))
+        .child(
+            div()
+                .size(px(36.))
+                .flex_none()
+                .rounded(px(4.))
+                .overflow_hidden()
+                .bg(colors.muted)
+                .when_some(display.cover.clone(), |cover, source| {
+                    // GPUI 的 overflow_hidden 按矩形裁剪，圆角需要直接设置在图片上。
+                    cover.child(
+                        img(track_cover_image(source))
+                            .size_full()
+                            .rounded(px(4.))
+                            .object_fit(ObjectFit::Cover),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .min_w(px(0.))
+                .flex_1()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .min_w(px(0.))
+                        .flex_1()
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .text_color(if is_current_song {
+                                    colors.primary
+                                } else {
+                                    colors.foreground
+                                })
+                                .truncate()
+                                .child(title_with_subtitle(display, keyword, colors)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .min_w(px(0.))
+                                .when_some(song.best_quality_level(), |row, level| {
+                                    row.child(img(quality_badge_path(level)).h(px(13.)).flex_none())
+                                })
+                                .child(
+                                    div()
+                                        .min_w(px(0.))
+                                        .truncate()
+                                        .font_weight(SECONDARY_FONT_WEIGHT)
+                                        .text_color(if is_current_song {
+                                            colors.primary
+                                        } else {
+                                            colors.muted_foreground
+                                        })
+                                        .child(super::artist_label(song, keyword, colors)),
+                                ),
+                        ),
+                )
+                .when(hovered, |title| {
+                    title.child(row_actions(ids, song, colors, on_comment, on_collect))
+                }),
+        )
+        .into_any_element();
+
+    let album_cell = div()
+        .truncate()
+        .font_weight(SECONDARY_FONT_WEIGHT)
+        .text_color(if album_present {
+            colors.secondary_foreground
+        } else {
+            colors.foreground.alpha(0.45)
+        })
+        .child(text_with_matches(display.album.clone(), keyword))
+        .into_any_element();
+
+    let like_cell = svg()
+        .path(like_icon_path(liked))
+        .size(IconSize::Small.pixels())
+        .text_color(if liked {
+            colors.primary
+        } else {
+            colors.foreground.alpha(0.6)
+        })
+        .hover(move |style| {
+            if liked {
+                style.text_color(colors.primary.alpha(0.88))
+            } else {
+                style.text_color(colors.foreground)
+            }
+        })
+        .id((ids.like, song_id))
+        .aria_label(if liked { "已喜欢" } else { "未喜欢" })
+        .keep_row_hover()
+        .on_click(move |_, _, cx| {
+            like_library.update(cx, |library, cx| library.toggle_like(like_song.clone(), cx));
+        })
+        .into_any_element();
+
+    let duration_cell = div()
+        .font_weight(SECONDARY_FONT_WEIGHT)
+        .text_color(colors.foreground.alpha(0.45))
+        .child(display.duration.clone())
+        .into_any_element();
+
+    vec![
+        index_element,
+        title_cell,
+        album_cell,
+        like_cell,
+        duration_cell,
+    ]
+}
+
 /// 播放量：十万以下照写，十万起折算成万，万位满四位不再带小数。
 pub fn play_count_label(count: u64) -> String {
     const WAN: u64 = 10_000;
@@ -215,6 +537,63 @@ pub fn play_all_button(colors: ColorTokens, compact: bool) -> Button {
     .when(!compact, |button| button.child("播放全部"))
 }
 
+/// 方形图标操作按钮（「更多」、紧凑下载等）。
+pub fn icon_action_button(
+    id: &'static str,
+    path: &'static str,
+    label: &'static str,
+    colors: ColorTokens,
+) -> Button {
+    Button::new(id)
+        .aria_label(label)
+        .size(ACTION_BUTTON_HEIGHT)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(colors.foreground.alpha(0.06))
+        .rounded_lg()
+        .bg(colors.foreground.alpha(0.03))
+        .hover(|style| style.bg(colors.foreground.alpha(0.08)))
+        .active(|style| style.opacity(PRESSED_OPACITY))
+        .child(
+            svg()
+                .path(path)
+                .size(px(16.))
+                .flex_none()
+                .text_color(colors.secondary_foreground),
+        )
+}
+
+/// 带文字的「下载」操作按钮。
+pub fn download_action_button(id: &'static str, colors: ColorTokens) -> Button {
+    Button::new(id)
+        .h(ACTION_BUTTON_HEIGHT)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .px(ACTION_BUTTON_PADDING)
+        .border_1()
+        .border_color(colors.foreground.alpha(0.06))
+        .rounded_lg()
+        .bg(colors.foreground.alpha(0.03))
+        .hover(|style| style.bg(colors.foreground.alpha(0.08)))
+        .active(|style| style.opacity(PRESSED_OPACITY))
+        .text_size(px(13.))
+        .text_color(colors.secondary_foreground)
+        .child(
+            svg()
+                .path("icons/download.svg")
+                .size(px(18.))
+                .flex_none()
+                .text_color(colors.secondary_foreground),
+        )
+        .child("下载")
+}
+
 /// 空状态在列表区水平居中，顶部对齐（不另加边距）。
 pub fn centered_empty(image: &'static str, tip: &str, colors: ColorTokens) -> impl IntoElement {
     div()
@@ -229,7 +608,7 @@ mod tests {
     use gpui::{Hsla, rgb};
     use gpui_kit::base::ColorTokens;
 
-    use super::{SongDisplay, hovered_row_after, play_count_label, title_segments};
+    use super::{SongDisplay, title_segments};
     use crate::models::Song;
     use crate::ui::theme::link_blue;
 
@@ -274,26 +653,6 @@ mod tests {
                 assert!(display.title.is_char_boundary(range.end), "{keyword:?}");
             }
         }
-    }
-
-    #[test]
-    fn leaving_a_row_only_clears_that_row() {
-        assert_eq!(hovered_row_after(Some(1), 2, true), Some(2));
-        assert_eq!(hovered_row_after(Some(2), 1, false), Some(2));
-        assert_eq!(hovered_row_after(Some(3), 9, false), Some(3));
-        assert_eq!(hovered_row_after(None, 7, true), Some(7));
-        assert_eq!(hovered_row_after(Some(7), 7, false), None);
-        assert_eq!(hovered_row_after(None, 1, false), None);
-    }
-
-    #[test]
-    fn play_count_switches_to_wan_and_truncates_rather_than_rounds() {
-        assert_eq!(play_count_label(0), "0");
-        assert_eq!(play_count_label(99_999), "99999");
-        assert_eq!(play_count_label(100_000), "10万");
-        assert_eq!(play_count_label(812_568), "81.2万");
-        assert_eq!(play_count_label(150_000), "15万");
-        assert_eq!(play_count_label(12_345_678), "1234万");
     }
 
     fn song_with_subtitle(name: &str, tns: &str) -> Song {

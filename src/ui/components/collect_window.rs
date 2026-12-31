@@ -3,17 +3,13 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_kit::base::input::{Input, InputEditorStyle, InputEvent, InputState};
-use gpui_kit::base::{ColorTokens, Root, Scrollbar, ScrollbarMode, Theme};
+use gpui_kit::base::{ColorTokens, Scrollbar, ScrollbarMode, Theme};
 
-// hide_traffic_lights 只在 macOS 上存在，这里也必须跟着条件编译，
-// 否则非 macOS 构建会在 import 处报 unresolved import。
-#[cfg(target_os = "macos")]
-use super::hide_traffic_lights;
-use crate::desktop;
+use super::{ChildWindowOptions, child_window_close_button, open_child_window};
+use crate::desktop::{self, ChildWindow};
 use crate::models::Song;
 use crate::state::library::{MusicLibrary, SongsCollected};
 use crate::ui::assets::thumbnail_url;
-use crate::ui::theme::PRESSED_ICON_ALPHA;
 
 const WINDOW_SIZE: Size<Pixels> = size(px(441.), px(528.));
 const TITLE_TOP_GAP: Pixels = px(27.);
@@ -29,62 +25,30 @@ pub fn open_collect_window(parent: &Window, songs: Vec<Song>, cx: &mut App) {
     if songs.is_empty() {
         return;
     }
-    if let Some(handle) = desktop::collect_window(cx) {
-        let replacement = songs.clone();
-        let focused = handle
-            .update(cx, |view, window, cx| {
-                cx.activate(true);
-                window.activate_window();
-                // gpui-kit 在窗口内容外包了一层 Root。
-                let Ok(root) = view.downcast::<Root>() else {
-                    return;
-                };
-                let content = root.read(cx).view().clone();
-                if let Ok(view) = content.downcast::<CollectWindow>() {
-                    view.update(cx, |this, cx| this.set_songs(replacement, cx));
-                }
-            })
-            .is_ok();
-        if focused {
-            return;
-        }
-        desktop::set_collect_window(None, cx);
-    }
-
-    let parent_bounds = parent.window_bounds().get_bounds();
-    let bounds = Bounds::centered_at(parent_bounds.center(), WINDOW_SIZE);
-    // 多显示器下必须同时传入父窗口的显示器，避免落到主屏。
-    let display_id = parent.display(cx).map(|display| display.id());
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        display_id,
-        titlebar: Some(TitlebarOptions {
-            title: Some(format!("收藏到歌单 - {}", desktop::APP_NAME).into()),
-            appears_transparent: true,
-            ..Default::default()
-        }),
-        app_owns_titlebar_drag: true,
-        window_decorations: desktop::window_decorations(),
-        is_resizable: false,
-        is_minimizable: false,
-        ..Default::default()
-    };
     let Some(library) = desktop::library(cx) else {
         log::warn!("音乐库尚未就绪，无法打开收藏窗口");
         return;
     };
-    match gpui_kit::open_window(options, cx, move |window, cx| {
-        #[cfg(target_os = "macos")]
-        hide_traffic_lights(window, true);
-        window.on_window_should_close(cx, |_, cx| {
-            desktop::set_collect_window(None, cx);
-            true
-        });
-        cx.new(|cx| CollectWindow::new(library, songs, window, cx))
-    }) {
-        Ok((window, _)) => desktop::set_collect_window(Some(window), cx),
-        Err(error) => log::warn!("打开收藏窗口失败：{error}"),
-    }
+    let existing_songs = songs.clone();
+    open_child_window(
+        ChildWindow::Collect,
+        parent,
+        ChildWindowOptions {
+            title: "收藏到歌单",
+            size: WINDOW_SIZE,
+            min_size: None,
+            resizable: false,
+            minimizable: false,
+            hide_minimize_traffic_light: true,
+        },
+        move |view, _, cx| {
+            if let Ok(view) = view.downcast::<CollectWindow>() {
+                view.update(cx, |this, cx| this.set_songs(existing_songs, cx));
+            }
+        },
+        move |window, cx| cx.new(|cx| CollectWindow::new(library, songs, window, cx)),
+        cx,
+    );
 }
 
 struct CollectWindow {
@@ -93,7 +57,7 @@ struct CollectWindow {
     scroll: ScrollHandle,
     name_input: Entity<InputState>,
     creating: bool,
-    submitting: bool,
+    pending_request: Option<u64>,
     _library_subscription: Subscription,
     _collect_subscription: Subscription,
     _input_subscription: Subscription,
@@ -132,7 +96,7 @@ impl CollectWindow {
             scroll: ScrollHandle::default(),
             name_input,
             creating: false,
-            submitting: false,
+            pending_request: None,
             _library_subscription: subscription,
             _collect_subscription: collect_subscription,
             _input_subscription: input_subscription,
@@ -141,7 +105,7 @@ impl CollectWindow {
 
     fn set_songs(&mut self, songs: Vec<Song>, cx: &mut Context<Self>) {
         // 请求提交后保留原目标，避免结果对应到另一批歌曲。
-        if self.submitting || songs.is_empty() {
+        if self.pending_request.is_some() || songs.is_empty() {
             return;
         }
         self.songs = songs;
@@ -150,19 +114,19 @@ impl CollectWindow {
     }
 
     fn collect(&mut self, playlist_id: u64, cx: &mut Context<Self>) {
-        if self.submitting {
+        if self.pending_request.is_some() {
             return;
         }
-        self.submitting = true;
         let songs = self.songs.clone();
-        self.library.update(cx, |library, cx| {
+        let request_id = self.library.update(cx, |library, cx| {
             library.collect_songs(playlist_id, songs, cx)
         });
+        self.pending_request = Some(request_id);
         cx.notify();
     }
 
     fn start_creating(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.submitting {
+        if self.pending_request.is_some() {
             return;
         }
         self.creating = true;
@@ -177,24 +141,26 @@ impl CollectWindow {
     }
 
     fn create_and_collect(&mut self, cx: &mut Context<Self>) {
-        if self.submitting {
+        if self.pending_request.is_some() {
             return;
         }
         let name = self.name_input.read(cx).value().trim().to_owned();
         if name.is_empty() {
             return;
         }
-        self.submitting = true;
         let songs = self.songs.clone();
-        self.library.update(cx, |library, cx| {
+        let request_id = self.library.update(cx, |library, cx| {
             library.create_playlist_and_collect(name, songs, cx)
         });
+        self.pending_request = Some(request_id);
         cx.notify();
     }
 
-    // shortcut: 结果未关联窗口，关闭重开时可能收到旧结果；支持请求隔离时需增加关联标识。
     fn collected(&mut self, event: &SongsCollected, window: &mut Window, cx: &mut Context<Self>) {
-        self.submitting = false;
+        if self.pending_request != Some(event.request_id) {
+            return;
+        }
+        self.pending_request = None;
         match &event.result {
             Ok(()) => {
                 self.creating = false;
@@ -209,7 +175,7 @@ impl CollectWindow {
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |_, cx| {
             let _ = cx.update(|window, cx| {
-                desktop::set_collect_window(None, cx);
+                desktop::set_child_window(ChildWindow::Collect, None, cx);
                 window.remove_window();
             });
         })
@@ -458,24 +424,5 @@ fn playlist_cover(url: Option<&str>, colors: ColorTokens) -> AnyElement {
 }
 
 fn close_button(colors: ColorTokens) -> impl IntoElement {
-    svg()
-        .path("icons/window/close.svg")
-        .size(px(20.))
-        .absolute()
-        .top(px(24.))
-        .right(px(20.))
-        .flex_none()
-        .cursor_pointer()
-        .text_color(colors.foreground.alpha(0.6))
-        .hover(|style| style.text_color(colors.foreground))
-        .id("collect-window-close")
-        .role(Role::Button)
-        .aria_label("关闭")
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .active(|style| style.text_color(colors.foreground.alpha(PRESSED_ICON_ALPHA)))
-        .on_click(|_, window, cx| {
-            desktop::set_collect_window(None, cx);
-            window.remove_window();
-        })
+    child_window_close_button("collect-window-close", ChildWindow::Collect, colors)
 }

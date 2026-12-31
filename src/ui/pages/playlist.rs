@@ -1,42 +1,18 @@
+mod header;
 mod song_order;
+mod table;
 
-use song_order::{SongSort, next_sort, song_matches, sort_indices, sort_label};
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use gpui_kit::base::input::{Input, InputEditorStyle, InputEvent, InputState};
-use gpui_kit::base::{Button, ColorTokens, Theme, Transition, transition};
-use gpui_kit::component::Sizable;
-use gpui_kit::component::avatar::Avatar;
-use gpui_kit::component::native_menu::NativeMenu;
-use std::cell::Cell;
-use std::rc::Rc;
-use std::time::Duration;
+use gpui_kit::base::input::{InputEditorStyle, InputEvent, InputState};
+use gpui_kit::base::{Button, Theme, Transition, transition};
 
-/// 标题、专辑按剩余宽度的比例分配；拖动后保留该比例。
-const ALBUM_SHARE_MIN: f32 = 0.1;
-const ALBUM_SHARE_MAX: f32 = 0.8;
+use song_order::{SongSort, next_sort, song_matches, sort_indices};
 
-/// 分界线的元素 id，同时用作它作为 hover group 的名字。
-/// 两处必须完全一致 `group_hover` 才会响应，所以抽成常量而不是写两遍字面量。
-const DIVIDER_ID: &str = "playlist-title-divider";
-
-/// 搜索框收起时的宽度。刚好放下「放大镜 + 搜索」：8 留白、16 图标、6 间距、
-/// 26 文字、8 留白，另留 8px 余量。占位文字走系统字体，汉字步进宽度等于字号，
-/// 即 13px × 2 字 = 26px。
-const SEARCH_COLLAPSED_WIDTH: Pixels = px(72.);
-/// 搜索框展开后的宽度，和官方「歌单内搜索」一致。
-const SEARCH_EXPANDED_WIDTH: Pixels = px(200.);
-const SEARCH_BOX_HEIGHT: Pixels = px(30.);
-/// 收起 / 展开的时长。宽度是位移量，给足时间胶囊才像「长」出来而不是跳一下。
-const SEARCH_EXPAND_DURATION: Duration = Duration::from_millis(220);
-/// 边框变色比宽度快一档：先把边界交代清楚，宽度再跟上，读起来是两个动作。
-const SEARCH_BORDER_DURATION: Duration = Duration::from_millis(150);
-
-/// 起拖时的鼠标 x、专辑占比、两列可用宽度。
-type DividerDragAnchor = Rc<Cell<(Pixels, f32, Pixels)>>;
-
-use crate::models::{Playlist, Song};
+use crate::models::Playlist;
 use crate::playback::{PlaybackController, PlaybackEvent};
 use crate::state::{
     library::{MusicLibrary, SongsCollected},
@@ -45,26 +21,16 @@ use crate::state::{
 use crate::ui::assets::thumbnail_url;
 use crate::ui::comments::{CommentResource, CommentsPanel};
 use crate::ui::components::{
-    ACTION_BUTTON_HEIGHT, ACTION_BUTTON_PADDING, CELL_PADDING, COLUMN_GAP, DURATION_COLUMN_WIDTH,
-    HEADER_HEIGHT, KeepRowHover, LIKE_COLUMN_WIDTH, PlayingIndicator, ResizeDragPreview,
-    SECONDARY_FONT_WEIGHT, SongDisplay, TabBar, TabChanged, TabItem, TableColumn, artist_label,
-    centered_empty, hovered_row_after, index_column_width, like_icon_path, play_all_button,
-    play_count_label, quality_badge_path, row_hover_icon, search_clear_button, spinner,
-    text_with_matches, title_with_subtitle, virtual_table,
+    PlayingIndicator, SongDisplay, TabBar, TabChanged, TabItem, TableColumn, centered_empty,
+    hovered_row_after, song_table_columns, spinner,
 };
 use crate::ui::cover_color::{Backdrop, blend_color};
-use crate::ui::events::{
-    CommentCountChanged, Navigate, NavigationBus, PlaylistCommentsTab, PlaylistMetadataChanged,
-};
-use crate::ui::theme::{DOLPHIN_FAMILY, IconSize, PRESSED_ICON_ALPHA, PRESSED_OPACITY};
-
-// 「更多」菜单里的三个命令。
-actions!(playlist, [Share, BatchOperation, AddAllToPlaylist]);
+use crate::ui::events::{CommentCountChanged, PlaylistCommentsTab, PlaylistMetadataChanged};
 
 /// 页签顺序与 TabBar 的下标一一对应，`as usize` 即选中位置。
 #[derive(Clone, Copy, PartialEq)]
 #[repr(usize)]
-enum PlaylistTab {
+pub(super) enum PlaylistTab {
     Songs = 0,
     Comments = 1,
     Collectors = 2,
@@ -82,137 +48,45 @@ impl PlaylistTab {
 
 /// 所有歌单共享一个 View；歌单数据由独立的 Entity 管理。
 pub struct PlaylistPage {
-    detail: Entity<PlaylistDetail>,
+    pub(super) detail: Entity<PlaylistDetail>,
     /// 评论页签的全部内容：虚拟列表、吸顶编辑框与输入限长都在 `CommentsPanel` 里，
     /// 页面只给它一份「歌单页头」条目。
-    comments: CommentsPanel,
+    pub(super) comments: CommentsPanel,
     _detail_subscription: Subscription,
     playlist_id: Option<u64>,
     /// 导航意图：当前是否是「我喜欢的音乐」页。
     /// 未登录时详情加载不了、拿不到 specialType，标题靠这个字段保持正确。
-    is_favorite_view: bool,
-    tabs: Entity<TabBar>,
+    pub(super) is_favorite_view: bool,
+    pub(super) tabs: Entity<TabBar>,
     _tabs_subscription: Subscription,
     /// 页签计数跟随评论接口返回的总数。
     _comment_count_subscription: Subscription,
-    library: Entity<MusicLibrary>,
-    playback: Entity<PlaybackController>,
+    pub(super) library: Entity<MusicLibrary>,
+    pub(super) playback: Entity<PlaybackController>,
     _playback_subscription: Subscription,
     _library_subscription: Subscription,
     _collect_subscription: Subscription,
     /// 原始歌单顺序保存在 detail.songs()；这里只保存显示顺序。
-    display_order: Vec<usize>,
+    pub(super) display_order: Vec<usize>,
     /// 按原始歌曲索引缓存；排序只改变 display_order，不复制展示数据。
-    song_display: Vec<SongDisplay>,
+    pub(super) song_display: Vec<SongDisplay>,
     /// 歌单内搜索。只过滤已加载的歌曲，不发请求。
-    search_input: Entity<InputState>,
+    pub(super) search_input: Entity<InputState>,
     _search_subscription: Subscription,
     /// 当前生效的关键词（trim 过，大小写折叠由 `keyword_ranges` 做）。
-    /// 和 `display_order` 同一次 `rebuild_display_order` 写入，两者永远一致；
-    /// 存一份是因为每个可见行都要拿它算高亮，现读输入框会逐行分配字符串。
-    search_keyword: SharedString,
+    /// 和 `display_order` 同一次 `rebuild_display_order` 写入，两者永远一致。
+    pub(super) search_keyword: SharedString,
     columns: Rc<Vec<TableColumn>>,
     sort: Option<(SongSort, bool)>,
     album_share: f32,
-    hovered_row: Option<u64>,
-    table_header_hidden: Rc<Cell<bool>>,
+    pub(super) hovered_row: Option<u64>,
+    pub(super) table_header_hidden: Rc<Cell<bool>>,
     measured_size: Rc<Cell<Option<Size<Pixels>>>>,
-    playing_indicator: PlayingIndicator,
+    pub(super) playing_indicator: PlayingIndicator,
 }
 
 impl EventEmitter<PlaylistCommentsTab> for PlaylistPage {}
 impl EventEmitter<PlaylistMetadataChanged> for PlaylistPage {}
-
-/// 标签胶囊：跟在作者后面横向排开，一行放不下时整体被裁掉，不挤走创建时间。
-fn tag_row(tags: &[String], colors: ColorTokens) -> AnyElement {
-    div()
-        .ml(px(12.))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .min_w(px(0.))
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .children(tags.iter().map(|tag| {
-            div()
-                .flex_none()
-                .h(px(18.))
-                .px(px(6.))
-                .flex()
-                .items_center()
-                .rounded(px(9.))
-                .bg(colors.muted)
-                .text_size(px(11.))
-                .text_color(colors.secondary_foreground)
-                .child(tag.clone())
-        }))
-        .into_any_element()
-}
-
-/// 行 hover 时贴在标题右侧的那排操作图标：下载 / 收藏 / 评论 / 更多。
-///
-/// `on_comment` / `on_collect` 由调用方用 `cx.listener` 构造后注入：UI 入口发 typed event
-/// （消息层），这里不持 `Context`——行渲染期间正握着快照读借用，
-/// `&mut Context` 进不去，而 `cx.listener` 只借 `&cx`，恰好相容。
-fn row_actions(
-    index: u64,
-    song: &Song,
-    colors: ColorTokens,
-    on_comment: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    on_collect: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    // 四个图标只有 id / 路径 / 无障碍名不同，其余全都一样：尺寸用 header 那排的
-    // `IconSize::Small`，灰度和三态交互在这里统一给。
-    // 返回 `Stateful<Svg>`，需要交互的图标（收藏 / 更多）还能继续挂 `.on_click`。
-    let action_icon = |id: &'static str, path: &'static str, label: &'static str| {
-        svg()
-            .path(path)
-            .size(IconSize::Small.pixels())
-            .flex_none()
-            .text_color(colors.foreground.alpha(0.6))
-            .hover(|style| style.text_color(colors.foreground))
-            .id((id, index))
-            .role(Role::Button)
-            .aria_label(label)
-            // 这排图标只在行 hover 时挂载，按下不能冒到整行，否则按住移动就消失。
-            .keep_row_hover()
-            .active(|style| style.text_color(colors.foreground.alpha(PRESSED_ICON_ALPHA)))
-    };
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        // 间距抄 header 那排图标（图标之间 10px），左侧再加 10px，免得贴着标题文字。
-        .gap(px(10.))
-        .ml(px(10.))
-        .child(action_icon(
-            "playlist-song-download",
-            "icons/download_outline.svg",
-            "下载",
-        ))
-        // 从左往右第二个图标就是收藏入口。
-        .child(
-            action_icon("playlist-song-collect", "icons/collect.svg", "收藏").on_click(on_collect),
-        )
-        .child(
-            action_icon("playlist-song-comment", "icons/comment.svg", "评论").on_click(on_comment),
-        )
-        // 最右侧的「更多」弹出原生菜单。
-        .child(
-            action_icon("playlist-song-more", "icons/xpoint.svg", "更多").on_click({
-                let song = song.clone();
-                move |event, window, cx| {
-                    crate::ui::components::show_song_menu(
-                        event.position(),
-                        song.clone(),
-                        window,
-                        cx,
-                    )
-                }
-            }),
-        )
-        .into_any_element()
-}
 
 impl PlaylistPage {
     pub fn new(
@@ -241,17 +115,12 @@ impl PlaylistPage {
         let tabs_subscription = cx.subscribe(&tabs, move |this, _, _: &TabChanged, cx| {
             this.measured_size.set(None);
             let on_comments = this.tabs.read(cx).selected_index() == PlaylistTab::Comments as usize;
-            // 停进 / 离开评论页签会改变整页布局（列表铺满内容区），广播给布局方；
-            // 只在翻转时发，「歌曲 ↔ 收藏者」不打扰它。发送方自己认边沿，
-            // 订阅方拿到就是既定事实，不必再留一份镜像比对。
             if on_comments != comments_tab {
                 comments_tab = on_comments;
                 cx.emit(PlaylistCommentsTab);
             }
-            // 进入页签就刷新，等待期间保留原评论。
             if on_comments {
                 let detail = this.detail.read(cx);
-                // 详情里已经有评论数了，先用它渲染标题，别让标题空等到第一页回来。
                 let total = detail
                     .playlist
                     .as_ref()
@@ -265,10 +134,6 @@ impl PlaylistPage {
         });
         let library_subscription = cx.observe(&library, |this, library, cx| {
             this.measured_size.set(None);
-            // 喜欢的音乐歌单的内容由 liked_song_ids 决定：任何入口取消 / 点亮红心后，
-            // 这里要把已加载的行也同步掉，否则列表不会“刷新”。
-            // 但只有喜欢列表成功加载后这个集合才是可信的：加载中或请求失败时
-            // 它可能是空的，拿它去过滤会把整个歌单误删。
             let (liked, cache, ready) = {
                 let library = library.read(cx);
                 (
@@ -286,29 +151,19 @@ impl PlaylistPage {
             }
             cx.notify();
         });
-        // 别人往「正在看的这个歌单」里收藏了歌（弹窗、以后可能的拖拽），列表要跟上。
-        // 只认成功、且 id 对得上的：不相关的歌单变了自己不该白刷一遍。
         let collect_subscription = cx.subscribe(&library, |this, _, event: &SongsCollected, cx| {
             let open_id = this.detail.read(cx).id;
             if event.result.is_ok() && open_id == Some(event.playlist_id) {
                 this.detail.update(cx, |detail, cx| detail.reload(cx));
             }
         });
-        // 行首的播放指示只跟「哪首在播、是否在播」走，都是 SnapshotChanged 的份内事；
-        // 100ms 的位置推进打不到这，长列表不会跟着进度条白闪。
         let playback_subscription = cx.subscribe(&playback, move |_, _, event, cx| {
             if matches!(event, PlaybackEvent::SnapshotChanged) {
                 cx.notify();
             }
         });
-        // 用带窗口的 `observe_in` 而不是 `observe`：换歌单要清空搜索框，
-        // 而 `InputState::set_value` 需要窗口 —— 这是唯一能同时拿到「详情变了」
-        // 和「窗口」的地方，不用把 window 一路穿过 `open` / `navigate`。
         let detail_subscription = cx.observe_in(&detail, window, |this, detail, window, cx| {
             this.measured_size.set(None);
-            // 「换没换歌单」要先问出来：清空搜索框要 `&mut App`（`Entity::update`），
-            // 那个借用和下面 detail 的读借用不能共存，所以这段读锁单独开一个作用域，
-            // 出了作用域就还回去了。
             let (changed, id) = {
                 let detail = detail.read(cx);
                 (this.playlist_id != detail.id, detail.id)
@@ -317,24 +172,15 @@ impl PlaylistPage {
                 this.playlist_id = id;
                 this.sort = None;
                 this.hovered_row = None;
-                // 换歌单就把关键词一起清掉：留着上一个歌单的词，新页面会显示一份
-                // 「搜过但没搜到」的结果，看起来像这个歌单没有歌。
-                //
-                // 这里**故意**用 `set_value` 而不是清除按钮那边的 `replace_all`：
-                // 导航不是一次可撤销的编辑，Cmd+Z 不该把上一个歌单的关键词拽回来，
-                // 而 `set_value` 正好清空编辑历史。代价是它不发 `InputEvent::Change`，
-                // 所以下面那次 `rebuild_display_order` 是这里唯一的重算入口，不能省。
+                // set_value 清空编辑历史且不发 InputEvent::Change，下文 rebuild_display_order 兜底。
                 this.search_input
                     .update(cx, |input, cx| input.set_value("", window, cx));
                 this.comments.clear_draft(window, cx);
             }
             let detail = detail.read(cx);
             this.song_display = detail.songs().iter().map(SongDisplay::new).collect();
-            // 列宽跟着显示行数走（序号列按位数定宽），过滤后也要重算。
             this.rebuild_display_order(cx);
             let playlist = detail.playlist.as_ref();
-            // 只有「确实 > 0」才显示计数：摘要阶段 trackCount / subscribedCount
-            // 未知（填的 0），不该闪一个误导的「0」。
             let counts = [
                 playlist
                     .filter(|playlist| playlist.track_count > 0)
@@ -354,13 +200,10 @@ impl PlaylistPage {
                     tabs.set_count(index, count, cx);
                 }
             });
-            // 详情换了对像，列表首个条目（页头）随之变高，得让它重新量一次。
             this.comments.remeasure_header(cx);
             cx.emit(PlaylistMetadataChanged);
             cx.notify();
         });
-        // 搜索框的状态交给 `InputState` 自己管：它内部已经建好 `FocusHandle`
-        // 并登记为 tab stop，聚焦、选中、输入法都归它，这里不重复造。
         let search_input = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder("搜索");
             state.set_editor_style(InputEditorStyle {
@@ -369,12 +212,7 @@ impl PlaylistPage {
             });
             state
         });
-        // 只用到 `Change`：输入即过滤，纯本地计算，不发请求。
-        // `Focus` / `Blur` 不需要在这里处理 —— 展开与否在 `render` 里直接读
-        // `focus_handle().is_focused(window)`，那才是唯一真值，少存一份状态就不会失同步。
         let search_subscription = cx.subscribe(&search_input, |this, _, _: &InputEvent, cx| {
-            // 过滤会让「列表」和「没搜到」两种空态互换，页面高度会变；
-            // 缓存的 measured_size 得丢掉，下一帧才会按真实高度重新量。
             this.measured_size.set(None);
             this.rebuild_display_order(cx);
             cx.notify();
@@ -415,7 +253,7 @@ impl PlaylistPage {
             search_input,
             _search_subscription: search_subscription,
             search_keyword: SharedString::default(),
-            columns: table_columns(0, 0.35),
+            columns: song_table_columns(0, 0.35),
             sort: None,
             album_share: 0.35,
             hovered_row: None,
@@ -427,7 +265,6 @@ impl PlaylistPage {
 
     /// 缓存需要确定尺寸；首次布局或宽度改变时先正常测量，之后复用。
     pub fn content(view: Entity<Self>, width: Pixels, cx: &App) -> AnyElement {
-        // 评论视口随窗口高度变化，不能复用只按宽度校验的文档高度缓存。
         if view.read(cx).comments_active(cx) {
             return view.into_any_element();
         }
@@ -468,24 +305,8 @@ impl PlaylistPage {
         self.tabs.read(cx).selected_index() == PlaylistTab::Comments as usize
     }
 
-    /// 评论列表的首个条目：歌单元数据、页签行，外加吸顶编辑框的等高占位。
-    /// 列表、分页、滚动条和编辑框本体都在 `CommentsPanel` 里，这里只提供歌单自己的页头。
-    fn render_comments_header(&self, _: &mut Window, cx: &Context<Self>) -> AnyElement {
-        let colors = Theme::global(cx).tokens.colors;
-        div()
-            .w_full()
-            .px(px(40.))
-            .pt(px(18.))
-            .child(self.playlist_metadata(colors, cx))
-            .child(self.header_controls_row(None))
-            // 编辑器始终留在列表外，只让等高占位参与虚拟列表的布局。
-            .child(self.comments.placeholder())
-            .into_any_element()
-    }
-
     /// 打开一个歌单。`summary` 是调用方手上已有的歌单摘要（搜索结果里那份），
-    /// 没有时才回音乐库里找 —— 侧栏和收藏歌单的摘要本来就在库里。
-    /// 给了摘要就先渲染页头，详情接口返回后再补齐歌曲列表。
+    /// 没有时才回音乐库里找。
     pub fn open(&mut self, id: Option<u64>, summary: Option<Playlist>, cx: &mut Context<Self>) {
         if self.detail.read(cx).id != id {
             self.comments.close_resource(cx);
@@ -507,351 +328,7 @@ impl PlaylistPage {
         self.is_favorite_view = favorite;
     }
 
-    fn action_buttons(&self, compact: bool, cx: &Context<Self>) -> Div {
-        let colors = Theme::global(cx).tokens.colors;
-        div()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .child(
-                play_all_button(colors, compact).on_click(cx.listener(|this, _, _, cx| {
-                    let detail = this.detail.read(cx);
-                    let Some(playlist_id) = detail.playlist.as_ref().map(|playlist| playlist.id)
-                    else {
-                        return;
-                    };
-                    let songs = this
-                        .display_order
-                        .iter()
-                        .map(|&index| detail.songs()[index].clone())
-                        .collect();
-                    this.playback.update(cx, |playback, cx| {
-                        playback.play_list_from_start(playlist_id, songs, cx);
-                    });
-                })),
-            )
-            // 下载：宽度自适应，比 muted 更浅的底 + 比 muted 更浅的描边，
-            // 文字/图标用比 muted_foreground 深一档的灰保证可读
-            .child(if compact {
-                icon_action_button(
-                    "playlist-floating-download",
-                    "icons/download.svg",
-                    "下载",
-                    colors,
-                )
-            } else {
-                Button::new("playlist-download-button")
-                    .h(ACTION_BUTTON_HEIGHT)
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(4.))
-                    .px(ACTION_BUTTON_PADDING)
-                    .border_1()
-                    .border_color(colors.foreground.alpha(0.06))
-                    .rounded_lg()
-                    .bg(colors.foreground.alpha(0.03))
-                    // 底色本身已有 3%，hover 只抬到 8%（+5 个点），
-                    // 观感与 header 返回键的 0 → accent(6%) 接近；
-                    // 按下不再换更深的颜色，统一降整体透明度
-                    .hover(|style| style.bg(colors.foreground.alpha(0.08)))
-                    .active(|style| style.opacity(PRESSED_OPACITY))
-                    .text_size(px(13.))
-                    .text_color(colors.secondary_foreground)
-                    .child(
-                        svg()
-                            .path("icons/download.svg")
-                            .size(px(18.))
-                            .flex_none()
-                            .text_color(colors.secondary_foreground),
-                    )
-                    .child("下载")
-            })
-            // 更多：固定 36×36 的纯图标按钮，靠 flex 居中
-            .child(
-                icon_action_button(
-                    if compact {
-                        "playlist-floating-more"
-                    } else {
-                        "playlist-more-button"
-                    },
-                    "icons/xpoint.svg",
-                    "更多",
-                    colors,
-                )
-                // 弹出系统原生菜单
-                .on_click(|event, window, cx| {
-                    NativeMenu::new()
-                        .menu("分享…", Box::new(Share))
-                        .menu("批量操作", Box::new(BatchOperation))
-                        .menu("添加全部至播放列表", Box::new(AddAllToPlaylist))
-                        .show(event.position(), window, cx);
-                }),
-            )
-    }
-
-    /// 在滚动容器外预绘制，透明度和位移共用进度；渐隐结束后才移除。
-    pub fn floating_header(&self, backdrop: Backdrop, cx: &Context<Self>) -> AnyElement {
-        let hidden = self.table_header_hidden.clone();
-        let view = cx.entity();
-        canvas(
-            move |bounds, window, cx| {
-                let progress = transition(
-                    "playlist-floating-header-presence",
-                    if hidden.get() { 1. } else { 0. },
-                    Transition::new(Duration::from_millis(600)).ease(ease_out_quint()),
-                    window,
-                    cx,
-                );
-                if progress <= 0. {
-                    return None;
-                }
-                let mut header = view.update(cx, |this, cx| {
-                    let colors = Theme::global(cx).tokens.colors;
-                    div()
-                        .id("playlist-floating-header")
-                        .w_full()
-                        .h(px(110.))
-                        .px(px(40.))
-                        .py(px(14.))
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .bg(colors.background)
-                        .relative()
-                        .opacity(progress)
-                        .occlude()
-                        .child(
-                            canvas(move |bounds, _, _| bounds, {
-                                let backdrop = backdrop.clone();
-                                move |bounds, _, window, _| backdrop.paint(bounds, window)
-                            })
-                            .absolute()
-                            .inset_0(),
-                        )
-                        .child(this.playlist_title(cx).line_clamp(1))
-                        .child(this.action_buttons(true, cx))
-                        // 与侧栏分隔条同色，左右对齐页面内容的 40px 留白。
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left(px(40.))
-                                .right(px(40.))
-                                .h(px(1.))
-                                .bg(colors.border),
-                        )
-                        .into_any_element()
-                });
-                header.layout_as_root(
-                    size(
-                        AvailableSpace::Definite(bounds.size.width),
-                        AvailableSpace::Definite(px(110.)),
-                    ),
-                    window,
-                    cx,
-                );
-                // 只移动预绘制坐标，布局尺寸和列表位置不变，点击区域随栏移动。
-                header.prepaint_at(
-                    bounds.origin + point(px(0.), px(12. * (1. - progress))),
-                    window,
-                    cx,
-                );
-                Some(header)
-            },
-            |_, header, window, cx| {
-                if let Some(mut header) = header {
-                    header.paint(window, cx);
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
-        .into_any_element()
-    }
-
-    fn playlist_title(&self, cx: &App) -> Div {
-        div()
-            .text_size(px(24.))
-            .line_clamp(2)
-            .font_weight(FontWeight::BOLD)
-            .text_color(Theme::global(cx).tokens.colors.foreground)
-            .child(
-                // 「是否我喜欢的音乐」由 open_playlist 在导航时写入 is_favorite_view，
-                // 未登录拿不到接口数据也照样成立，标题只有一个真值来源。
-                if self.is_favorite_view {
-                    "我喜欢的音乐".into()
-                } else {
-                    self.detail
-                        .read(cx)
-                        .playlist
-                        .as_ref()
-                        .map(|playlist| playlist.name.clone())
-                        .unwrap_or_else(|| "歌单".into())
-                },
-            )
-    }
-
-    /// 元数据下面那排控件：标签在左，`search` 在右。
-    ///
-    /// 三个页签共用同一份结构、同一个最小高度，否则切页签时这行会忽高忽低：
-    /// 标签本身比搜索框矮，得由 `min_h` 把行高钉住。
-    pub(super) fn header_controls_row(&self, search: Option<AnyElement>) -> Div {
-        div()
-            .mt(px(28.))
-            .min_h(SEARCH_BOX_HEIGHT)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(16.))
-            .child(self.tabs.clone())
-            .children(search)
-    }
-
-    fn playlist_metadata(&self, colors: ColorTokens, cx: &Context<Self>) -> Div {
-        let detail = self.detail.read(cx);
-        let playlist = detail.playlist.as_ref();
-        let cover_url = self.cover_url(cx);
-        let play_count = playlist.map(|playlist| playlist.play_count);
-        let created_date = playlist
-            .and_then(|playlist| playlist.create_time)
-            .and_then(|create_time| {
-                time::OffsetDateTime::from_unix_timestamp(create_time / 1000).ok()
-            })
-            .map(|date| {
-                format!(
-                    "{}-{:02}-{:02}创建",
-                    date.year(),
-                    u8::from(date.month()),
-                    date.day()
-                )
-            });
-        // 简介里的换行由 GPUI 的空白折叠规则处理，这里只需要一份拥有所有权的副本。
-        let description = playlist.and_then(Playlist::description).map(str::to_owned);
-        let tags = playlist.map(Playlist::tags).unwrap_or_default();
-        let cover = div()
-            .size(px(170.))
-            .flex_none()
-            .relative()
-            .when_some(cover_url, |cover, url| {
-                cover
-                    .child(
-                        img(url)
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .rounded(px(8.)),
-                    )
-                    // 在封面内部从顶部向下渐淡，播放量放在遮罩上方。
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(px(8.))
-                            .bg(linear_gradient(
-                                180.,
-                                linear_color_stop(black().alpha(0.2), 0.),
-                                linear_color_stop(black().alpha(0.), 0.35),
-                            )),
-                    )
-            })
-            .when_some(play_count, |cover, count| {
-                cover.child(
-                    div()
-                        .absolute()
-                        .top_1()
-                        .right_2()
-                        .flex()
-                        .items_center()
-                        .text_color(white())
-                        .text_size(px(15.))
-                        .font_family(DOLPHIN_FAMILY)
-                        .child(
-                            svg()
-                                .path("icons/headphone.svg")
-                                .size(px(15.))
-                                .text_color(white()),
-                        )
-                        .child(play_count_label(count)),
-                )
-            });
-        let author = div()
-            .flex()
-            .min_w(px(0.))
-            .items_center()
-            .when_some(playlist, |author, playlist| {
-                author
-                    .child(
-                        Avatar::new()
-                            .with_size(px(26.))
-                            .flex_none()
-                            .src(thumbnail_url(&playlist.creator.avatar_url, 52)),
-                    )
-                    .child(
-                        div()
-                            .ml(px(6.))
-                            .min_w(px(0.))
-                            .truncate()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors.secondary_foreground)
-                            .child(playlist.creator.nickname.clone()),
-                    )
-            })
-            .when(!tags.is_empty(), |author| {
-                author.child(tag_row(tags, colors))
-            })
-            .when_some(created_date, |row, date| {
-                row.child(
-                    div()
-                        .ml(px(12.))
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(colors.muted_foreground)
-                        .font_weight(FontWeight::LIGHT)
-                        .child(date),
-                )
-            });
-        div().flex().gap_6().child(cover).child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w(px(0.))
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w(px(0.))
-                        // 三行共用一个间距；其余留白交给 justify_between。
-                        .gap(px(6.))
-                        .child(self.playlist_title(cx))
-                        // 简介单行截断，没有就整行不出现。
-                        .when_some(description, |column, text| {
-                            column.child(
-                                div()
-                                    .min_w(px(0.))
-                                    .truncate()
-                                    .text_size(px(13.))
-                                    .font_weight(SECONDARY_FONT_WEIGHT)
-                                    .text_color(colors.muted_foreground)
-                                    .child(text),
-                            )
-                        })
-                        .child(author),
-                )
-                .child(self.action_buttons(false, cx)),
-        )
-    }
-
     /// 显示顺序 = 命中关键词的行，按当前排序排好。
-    ///
-    /// 过滤和排序都只改 `display_order`（`detail.songs()` 的下标），歌曲数据本身不动，
-    /// 列宽跟着显示行数重算，序号列因此在过滤后自动收窄。
-    ///
-    /// 顺带把 trim 后的关键词存进 `search_keyword` 供高亮用。保持原始大小写：
-    /// 「没有找到『X』」要照用户输入的样子显示，大小写折叠统一由 `keyword_ranges` 负责。
     fn rebuild_display_order(&mut self, cx: &App) {
         let sort = self.sort;
         let keyword: SharedString = self.search_input.read(cx).value().trim().into();
@@ -865,109 +342,16 @@ impl PlaylistPage {
             None => matched,
         };
         self.search_keyword = keyword;
-        self.columns = table_columns(self.display_order.len(), self.album_share);
+        self.columns = song_table_columns(self.display_order.len(), self.album_share);
     }
 
     fn toggle_sort(&mut self, column: SongSort, cx: &mut Context<Self>) {
         self.sort = next_sort(self.sort, column);
-        // 排序只在「已经筛出来的行」里重排，搜索结果不会因为换排序而忽多忽少。
         self.rebuild_display_order(cx);
         cx.notify();
     }
 
-    /// 歌单内搜索框：白底胶囊，左边放大镜、右边输入区。
-    ///
-    /// `progress` 是 0（收起）到 1（展开）的动画进度，只用来插值宽度。
-    /// 占位文字两种状态都显示 —— 收起时也看得见「搜索」，胶囊才像个能被认出来的
-    /// 搜索框而不是一颗没来由的圆点。
-    ///
-    /// `has_value` 由 `render` 算好传进来：宽度和清空按钮要基于同一个判断。
-    fn search_box(
-        &self,
-        progress: f32,
-        has_value: bool,
-        border: Hsla,
-        colors: ColorTokens,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let view = cx.entity();
-        div()
-            .id("playlist-search-box")
-            .occlude()
-            .h(SEARCH_BOX_HEIGHT)
-            .w(
-                SEARCH_COLLAPSED_WIDTH
-                    + (SEARCH_EXPANDED_WIDTH - SEARCH_COLLAPSED_WIDTH) * progress,
-            )
-            // 固定宽度、只由动画改：flex_none 免得行内 flex 把它当可伸缩项重新分配。
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .px(px(8.))
-            .bg(white())
-            .border_1()
-            .border_color(border)
-            .rounded_full()
-            // 收起时宽度仍够放下占位文字，所以这里不淡出；留着它是为了输入了
-            // 文字又失焦时（收起态仍显示有内容），长文本在圆角处裁得干净。
-            .overflow_hidden()
-            // 边框比宽度先变白：胶囊底色本来就是白的，边框退成背景色，
-            // 视觉上就是这排控件被「托起来」了。
-            .hover(|style| style.border_color(white()))
-            // 点胶囊外面失焦。这一条得自己写：GPUI 从不在按下时清焦点，
-            // `Window::blur` 只有 a11y 动作才会调，所以不写的话焦点会一直挂着，
-            // 点去别的搜索框才「顺便」失焦。`on_mouse_down_out` 走 capture 阶段
-            // 且只做几何判定，点在胶囊外（含被 occlude 挡住的地方）就回调。
-            .on_mouse_down_out({
-                let focus = self.search_input.focus_handle(cx);
-                move |_, window, cx| {
-                    // 只在自己真有焦点时才放手。这个监听器对任何外部点击都会触发，
-                    // 无差别 blur 会顺手清掉播放条、登录窗等别处的焦点。
-                    if focus.is_focused(window) {
-                        window.blur(cx);
-                    }
-                }
-            })
-            // 整颗胶囊都是点击热区：`Input` 自己只占中间那截，点图标或两侧留白
-            // 不会命中它。这里把焦点转交给真正的 InputState，胶囊才会展开。
-            .on_click(move |_, window, cx| {
-                view.update(cx, |this, cx| {
-                    window.focus(&this.search_input.focus_handle(cx), cx);
-                });
-            })
-            .child(
-                svg()
-                    .path("icons/search.svg")
-                    .size(px(16.))
-                    .flex_none()
-                    .text_color(colors.muted_foreground)
-                    .hover(|style| style.text_color(colors.foreground)),
-            )
-            .child(
-                // 输入区宽度跟着胶囊走。占位文字在收起态就要露出来（收起宽度
-                // 本来就够放它），所以不做淡入淡出，只让宽度动画负责「长出来」。
-                div()
-                    .flex_1()
-                    .min_w(px(0.))
-                    .h_full()
-                    .text_size(px(13.))
-                    .text_color(colors.foreground)
-                    .child(Input::new(&self.search_input)),
-            )
-            // 清空按钮贴在胶囊内侧右端。有内容时框必然是展开的（宽度和这个按钮
-            // 共用 `has_value` 判断），所以这里不会挤到收起的 72px 上。
-            .when(has_value, |box_| {
-                box_.child(search_clear_button(
-                    self.search_input.clone(),
-                    "playlist-search-clear",
-                    colors,
-                ))
-            })
-            .into_any_element()
-    }
-
-    fn select_song(&mut self, song_id: u64, cx: &mut Context<Self>) {
+    pub(super) fn select_song(&mut self, song_id: u64, cx: &mut Context<Self>) {
         let detail = self.detail.read(cx);
         let playlist_id = detail.playlist.as_ref().map_or(0, |playlist| playlist.id);
         let songs = self
@@ -980,379 +364,13 @@ impl PlaylistPage {
         });
     }
 
-    /// 布局后用实际宽度定位分界线，不保存会随窗口变化的像素宽度。
-    fn title_divider(
-        &self,
-        colors: ColorTokens,
-        layout: Rc<Cell<[Bounds<Pixels>; 2]>>,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let share = self.album_share;
-        let view = cx.entity();
-        canvas(
-            move |bounds, window, cx| {
-                let [title, album] = layout.get();
-                let available =
-                    (title.size.width + album.size.width - CELL_PADDING * 4.).max(px(0.));
-                let anchor: DividerDragAnchor = Rc::new(Cell::new((px(0.), share, available)));
-                let mut divider = div()
-                    .id(DIVIDER_ID)
-                    .group(DIVIDER_ID)
-                    .w(COLUMN_GAP)
-                    .h(HEADER_HEIGHT)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_col_resize()
-                    .child(
-                        div()
-                            .w(px(3.))
-                            .h(px(16.))
-                            .rounded(px(1.5))
-                            .group_hover(DIVIDER_ID, |style| style.bg(colors.border)),
-                    )
-                    .on_drag(anchor.clone(), move |_, _, window, cx| {
-                        let (_, share, width) = anchor.get();
-                        anchor.set((window.mouse_position().x, share, width));
-                        cx.new(|_| ResizeDragPreview)
-                    })
-                    .on_drag_move(move |event: &DragMoveEvent<DividerDragAnchor>, _, cx| {
-                        let (start_x, start_share, width) = event.drag(cx).get();
-                        let share = resized_album_share(
-                            start_share,
-                            f32::from(event.event.position.x - start_x),
-                            f32::from(width),
-                        );
-                        view.update(cx, |this, cx| {
-                            if this.album_share != share {
-                                this.album_share = share;
-                                this.columns = table_columns(this.display_order.len(), share);
-                                cx.notify();
-                            }
-                        });
-                    })
-                    .into_any_element();
-                divider.layout_as_root(
-                    size(
-                        AvailableSpace::Definite(COLUMN_GAP),
-                        AvailableSpace::Definite(HEADER_HEIGHT),
-                    ),
-                    window,
-                    cx,
-                );
-                divider.prepaint_at(point(title.right(), bounds.top()), window, cx);
-                divider
-            },
-            |_, mut divider, window, cx| divider.paint(window, cx),
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .h(HEADER_HEIGHT)
-        .into_any_element()
-    }
-
-    fn set_hovered_row(&mut self, index: u64, hovered: bool, cx: &mut Context<Self>) {
-        // 转移规则在 virtual_table 里，搜索页共用同一份，两边的 hover 表现才不会分叉。
+    pub(super) fn set_hovered_row(&mut self, index: u64, hovered: bool, cx: &mut Context<Self>) {
         let next = hovered_row_after(self.hovered_row, index, hovered);
         if next != self.hovered_row {
             self.hovered_row = next;
             cx.notify();
         }
     }
-
-    fn song_title_cell(
-        &self,
-        song: &Song,
-        display: &SongDisplay,
-        is_current_song: bool,
-        colors: ColorTokens,
-        on_comment: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-        on_collect: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .min_w(px(0.))
-            .child(
-                div()
-                    .size(px(36.))
-                    .flex_none()
-                    .rounded(px(4.))
-                    .overflow_hidden()
-                    .bg(colors.muted)
-                    .when_some(display.cover.clone(), |cover, source| {
-                        // GPUI 的 overflow_hidden 按矩形裁剪，圆角需要直接设置在图片上。
-                        cover.child(
-                            img(crate::ui::assets::track_cover_image(source))
-                                .size_full()
-                                .rounded(px(4.))
-                                .object_fit(ObjectFit::Cover),
-                        )
-                    }),
-            )
-            .child(
-                // 文字保持 flex_1 + min_w(0)，空间不足时截断文字，不改变列宽。
-                div()
-                    .min_w(px(0.))
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .min_w(px(0.))
-                            .flex_1()
-                            // 标题和副标题共用 StyledText，截断时只有一个省略号。
-                            .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .text_color(if is_current_song {
-                                        colors.primary
-                                    } else {
-                                        colors.foreground
-                                    })
-                                    .truncate()
-                                    .child(title_with_subtitle(
-                                        display,
-                                        &self.search_keyword,
-                                        colors,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .min_w(px(0.))
-                                    // img 保留徽章原色并按比例定宽；flex_none 让空间不足时截断歌手名。
-                                    .when_some(song.best_quality_level(), |row, level| {
-                                        row.child(
-                                            img(quality_badge_path(level)).h(px(13.)).flex_none(),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .min_w(px(0.))
-                                            .truncate()
-                                            .font_weight(SECONDARY_FONT_WEIGHT)
-                                            .text_color(if is_current_song {
-                                                colors.primary
-                                            } else {
-                                                colors.muted_foreground
-                                            })
-                                            .child(artist_label(
-                                                song,
-                                                &self.search_keyword,
-                                                colors,
-                                            )),
-                                    ),
-                            ),
-                    )
-                    // 隐形元素仍占宽度且可点击，因此只在 hover 时挂载操作图标。
-                    .when(self.hovered_row == Some(song.id), |title| {
-                        title.child(row_actions(song.id, song, colors, on_comment, on_collect))
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn song_cells(&mut self, index: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let colors = Theme::global(cx).tokens.colors;
-        let library = self.library.read(cx);
-        let detail = self.detail.read(cx);
-        let song = &detail.songs()[self.display_order[index]];
-        let display = &self.song_display[self.display_order[index]];
-        let song_id = song.id;
-        let like_song = song.clone();
-        // 评论图标：UI 入口发 typed event（消息层），MainContent 订阅后打开评论页。
-        // `cx.listener` 只借 `&cx`，和上面几条快照读借用相容。
-        let comment_song = song.clone();
-        let on_comment = cx.listener(move |_, _, _, cx| {
-            NavigationBus::emit(cx, Navigate::SongComments(comment_song.clone()));
-        });
-        // 收藏图标：打开「收藏到歌单」窗口。收藏的那一首就是这一行，直接装进闭包带走，
-        // 弹窗不需要知道行号、也不需要回查歌单快照。
-        let collect_song = song.clone();
-        let on_collect = cx.listener(move |_, _, window, cx| {
-            crate::ui::components::open_collect_window(window, vec![collect_song.clone()], cx);
-        });
-        let playback = self.playback.read(cx);
-        let is_current_song = playback
-            .snapshot()
-            .current_song
-            .as_ref()
-            .is_some_and(|current| current.id == song_id);
-        let is_playing = playback.snapshot().is_playing;
-        let play_requested = playback.is_play_requested();
-        let liked = library.is_liked(song_id);
-        let album_name = song
-            .al
-            .name
-            .as_deref()
-            .filter(|name| !name.trim().is_empty());
-        let hovered = self.hovered_row == Some(song_id);
-        // 序号格的固定部分：两种内容（序号 / 播放键）共用同一套宽度和对齐方式，
-        // 靠右统一走 flex 的 `justify_end`，不给谁单独算一套。
-        let index_cell = div()
-            .w_full()
-            .flex()
-            .justify_end()
-            .whitespace_nowrap()
-            .font_family(DOLPHIN_FAMILY);
-        vec![
-            if is_current_song && play_requested && hovered {
-                index_cell
-                    .child(
-                        div()
-                            .id(("playlist-pause-song", song_id))
-                            .keep_row_hover()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.playback.update(cx, |playback, cx| {
-                                    playback.pause(cx);
-                                });
-                            }))
-                            .child(row_hover_icon(
-                                ("playlist-song-pause", song_id),
-                                "icons/pause.svg",
-                                "暂停",
-                                px(20.),
-                                colors,
-                            )),
-                    )
-                    .into_any_element()
-            } else if hovered || (is_current_song && !play_requested) {
-                // hover 时序号让位给播放键
-                index_cell
-                    .child(
-                        div()
-                            .id(("playlist-select-song", song_id))
-                            .keep_row_hover()
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.select_song(song_id, cx)),
-                            )
-                            .child(row_hover_icon(
-                                ("playlist-song-play", song_id),
-                                "icons/play.svg",
-                                "播放",
-                                px(20.),
-                                colors,
-                            )),
-                    )
-                    .into_any_element()
-            } else if is_current_song && is_playing {
-                index_cell
-                    .child(self.playing_indicator.anchor())
-                    .into_any_element()
-            } else {
-                index_cell
-                    .text_color(colors.muted_foreground)
-                    .child(format!("{:02}", index + 1))
-                    .into_any_element()
-            },
-            self.song_title_cell(
-                song,
-                display,
-                is_current_song,
-                colors,
-                on_comment,
-                on_collect,
-            ),
-            div()
-                .truncate()
-                .font_weight(SECONDARY_FONT_WEIGHT)
-                .text_color(if album_name.is_some() {
-                    colors.secondary_foreground
-                } else {
-                    colors.foreground.alpha(0.45)
-                })
-                .child(text_with_matches(
-                    display.album.clone(),
-                    &self.search_keyword,
-                ))
-                .into_any_element(),
-            // 裸 SVG，没有圆形底色：已喜欢是实心红心，未喜欢是勾线灰心。
-            svg()
-                .path(like_icon_path(liked))
-                // 和 header 右上角那排图标同一个尺寸。
-                .size(IconSize::Small.pixels())
-                .text_color(if liked {
-                    colors.primary
-                } else {
-                    // 和表头那排图标同一档灰。
-                    colors.foreground.alpha(0.6)
-                })
-                // 和其它图标一样，hover 只改颜色：没点亮时变深，已点亮时按主题红的惯例淡一档。
-                .hover(move |style| {
-                    if liked {
-                        style.text_color(colors.primary.alpha(0.88))
-                    } else {
-                        style.text_color(colors.foreground)
-                    }
-                })
-                .id(("playlist-song-like", song_id))
-                .aria_label(if liked { "已喜欢" } else { "未喜欢" })
-                .keep_row_hover()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.library
-                        .update(cx, |library, cx| library.toggle_like(like_song.clone(), cx));
-                }))
-                .into_any_element(),
-            div()
-                // 时长是辅助信息：比 `muted_foreground`(60%) 再淡一档（45%），字重也细一档。
-                .font_weight(SECONDARY_FONT_WEIGHT)
-                .text_color(colors.foreground.alpha(0.45))
-                .child(display.duration.clone())
-                .into_any_element(),
-        ]
-    }
-}
-
-fn table_columns(row_count: usize, album_share: f32) -> Rc<Vec<TableColumn>> {
-    Rc::new(vec![
-        TableColumn::new("#", Some(index_column_width(row_count))).align_right(),
-        TableColumn::new("标题", None).weight(1. - album_share),
-        TableColumn::new("专辑", None).weight(album_share),
-        TableColumn::new("喜欢", Some(LIKE_COLUMN_WIDTH)),
-        TableColumn::new("时长", Some(DURATION_COLUMN_WIDTH)),
-    ])
-}
-
-fn resized_album_share(start: f32, movement: f32, available: f32) -> f32 {
-    if available <= 0. {
-        return start;
-    }
-    (start - movement / available).clamp(ALBUM_SHARE_MIN, ALBUM_SHARE_MAX)
-}
-
-/// 与「更多」相同的方形图标按钮。
-fn icon_action_button(
-    id: &'static str,
-    path: &'static str,
-    label: &'static str,
-    colors: ColorTokens,
-) -> Button {
-    Button::new(id)
-        .aria_label(label)
-        .size(ACTION_BUTTON_HEIGHT)
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .border_1()
-        .border_color(colors.foreground.alpha(0.06))
-        .rounded_lg()
-        .bg(colors.foreground.alpha(0.03))
-        .hover(|style| style.bg(colors.foreground.alpha(0.08)))
-        .active(|style| style.opacity(PRESSED_OPACITY))
-        .child(
-            svg()
-                .path(path)
-                .size(px(16.))
-                .flex_none()
-                .text_color(colors.secondary_foreground),
-        )
 }
 
 impl Render for PlaylistPage {
@@ -1363,32 +381,23 @@ impl Render for PlaylistPage {
             return self.comments.render();
         }
         let colors = Theme::global(cx).tokens.colors;
-        // 展开与否只由「有没有焦点」和「有没有字」决定：光标停在框里就该让用户看得见
-        // 自己能往哪打字，输入过字就该留着结果让人对照，鼠标 hover 不算 —— 它只是探过来看一眼。
-        //
-        // 「有字」看原始内容（哪怕只有一个空格），过滤用的关键词才是 trim 结果：
-        // 宽度和清空按钮共用 `has_value`，若看 trim 后的，只输入一个空格时
-        // 按钮会挤进收起的 72px 里。
         let has_value = !self.search_input.read(cx).value().is_empty();
         let keyword = self.search_keyword.clone();
         let expanded = self.search_input.focus_handle(cx).is_focused(window) || has_value;
-        // 一条进度通道同时驱动宽度和文字淡入，两者不会错拍；
-        // 库自己处理 reduced motion 和掉帧重绘，这里只管给目标值。
         let progress = transition(
             "playlist-search",
             if expanded { 1. } else { 0. },
-            Transition::new(SEARCH_EXPAND_DURATION).ease(ease_out_quint()),
+            Transition::new(header::SEARCH_EXPAND_DURATION).ease(ease_out_quint()),
             window,
             cx,
         );
-        // 边框走独立通道、时长更短：先把边界交代清楚，宽度再跟上，读起来是两个动作。
         let border = blend_color(
             colors.border,
             white(),
             transition(
                 "playlist-search-border",
                 if expanded { 1. } else { 0. },
-                Transition::new(SEARCH_BORDER_DURATION).ease(ease_out_quint()),
+                Transition::new(header::SEARCH_BORDER_DURATION).ease(ease_out_quint()),
                 window,
                 cx,
             ),
@@ -1432,7 +441,6 @@ impl Render for PlaylistPage {
                     ))
                     .into_any_element()
             }
-            // 未登录（库级错误）时与官方一致：不弹登录提示，直接给空状态插画。
             _ if error.is_some() && detail.id.is_none() && library.user_id == 0 => {
                 centered_empty("images/empty/cm_empty_wuzuopin.png", "空空如也", colors)
                     .into_any_element()
@@ -1456,8 +464,6 @@ impl Render for PlaylistPage {
                 centered_empty("images/empty/cm_empty_wuzuopin.png", "空空如也", colors)
                     .into_any_element()
             }
-            // 「歌单本身是空的」和「搜了但没搜到」要说两句话：
-            // 混成同一句「空空如也」会让人以为歌单被清空了，进而去找重试按钮。
             PlaylistTab::Songs if self.display_order.is_empty() => {
                 if keyword.is_empty() {
                     centered_empty("images/empty/cm_empty_wuzuopin.png", "空空如也", colors)
@@ -1471,114 +477,7 @@ impl Render for PlaylistPage {
                     .into_any_element()
                 }
             }
-            PlaylistTab::Songs => {
-                let header_layout = Rc::new(Cell::new([Bounds::default(); 2]));
-                let table = virtual_table(
-                    cx.entity(),
-                    "playlist-songs",
-                    self.columns.clone(),
-                    self.display_order.len(),
-                    |this, index, _, cx| this.song_cells(index, cx),
-                    |this, index, cx| this.detail.read(cx).songs()[this.display_order[index]].id,
-                    {
-                        let view = cx.entity();
-                        let sort = self.sort;
-                        move |column, index| {
-                            let key = match index {
-                                1 => Some(SongSort::Title),
-                                2 => Some(SongSort::Album),
-                                _ => None,
-                            };
-                            if let Some(key) = key {
-                                let view = view.clone();
-                                let group = if index == 1 {
-                                    "playlist-title-header"
-                                } else {
-                                    "playlist-album-header"
-                                };
-                                let (icon, label) = sort_label(sort, key);
-                                Button::new(("playlist-sort", index))
-                                    .group(group)
-                                    .w_full()
-                                    .h(px(30.))
-                                    .px(CELL_PADDING)
-                                    .rounded(px(8.))
-                                    .hover(|style| style.bg(colors.muted))
-                                    .justify_start()
-                                    .gap(px(12.))
-                                    .text_color(colors.muted_foreground)
-                                    .child(column.title.clone())
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .when(label == "默认排序", |label| {
-                                                label
-                                                    .opacity(0.)
-                                                    .group_hover(group, |style| style.opacity(1.))
-                                            })
-                                            .child(
-                                                svg()
-                                                    .path(icon)
-                                                    .size(px(16.))
-                                                    .flex_none()
-                                                    .text_color(colors.muted_foreground),
-                                            )
-                                            .child(label),
-                                    )
-                                    .on_click(move |_, _, cx| {
-                                        view.update(cx, |this, cx| this.toggle_sort(key, cx))
-                                    })
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .px(CELL_PADDING)
-                                    .child(column.title.clone())
-                                    .into_any_element()
-                            }
-                        }
-                    },
-                    {
-                        let layout = header_layout.clone();
-                        move |columns| layout.set([columns[1], columns[2]])
-                    },
-                    |this, index, hovered, cx| this.set_hovered_row(index, hovered, cx),
-                    |this, key, cx| this.select_song(key, cx),
-                    // 行上右键和点「更多」图标是同一个效果：都弹这份原生菜单，
-                    // 位置也都取鼠标点的窗口坐标（「更多」取的是它自己的点击位置）。
-                    |this, key, position, window, cx| {
-                        let Some(song) = this
-                            .detail
-                            .read(cx)
-                            .songs()
-                            .iter()
-                            .find(|song| song.id == key)
-                            .cloned()
-                        else {
-                            return;
-                        };
-                        crate::ui::components::show_song_menu(position, song, window, cx)
-                    },
-                    cx,
-                )
-                .into_any_element();
-                // 分界线要绝对定位在列边界上，所以表格外面要有一层 position: relative。
-                div()
-                    .relative()
-                    .child(table)
-                    .on_children_prepainted({
-                        let hidden = self.table_header_hidden.clone();
-                        move |bounds, window, _| {
-                            hidden.set(
-                                bounds[0].top() + HEADER_HEIGHT
-                                    <= window.content_mask().bounds.top(),
-                            );
-                        }
-                    })
-                    .child(self.title_divider(colors, header_layout, cx))
-                    .into_any_element()
-            }
+            PlaylistTab::Songs => self.render_song_table(colors, cx),
             _ => div()
                 .text_size(px(14.))
                 .text_color(colors.muted_foreground)
@@ -1592,7 +491,6 @@ impl Render for PlaylistPage {
             .child(self.playlist_metadata(colors, cx))
             .child(
                 self.header_controls_row(
-                    // 搜索只服务歌曲列表：评论、收藏者切回来时不该看到它。
                     (active_tab == PlaylistTab::Songs)
                         .then(|| self.search_box(progress, has_value, border, colors, cx)),
                 ),

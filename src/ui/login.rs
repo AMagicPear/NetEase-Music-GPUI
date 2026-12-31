@@ -7,10 +7,11 @@ use gpui_kit::component::checkbox::Checkbox;
 use ncm_api_rs::create_client;
 use qrcode::{QrCode, render::svg};
 
-use super::components::{TabBar, TabChanged, TabItem};
+use super::components::{ChildWindowOptions, TabBar, TabChanged, TabItem, open_child_window};
 use crate::{
     api::MusicApi,
     auth::{self, PhoneSecret, QrStatus},
+    desktop::{self, ChildWindow},
     state::account::AccountState,
 };
 
@@ -31,51 +32,22 @@ const TERMS: [(&str, &str); 3] = [
 ];
 const CAPTCHA_COOLDOWN_SECS: u32 = 60;
 
-pub(super) fn open(
-    parent: &Window,
-    account: Entity<AccountState>,
-    existing: Option<AnyWindowHandle>,
-    cx: &mut App,
-) -> Option<AnyWindowHandle> {
-    if let Some(handle) = existing
-        && handle
-            .update(cx, |_, window, cx| {
-                cx.activate(true);
-                window.activate_window();
-            })
-            .is_ok()
-    {
-        return Some(handle);
-    }
-    let bounds = Bounds::centered_at(
-        parent.window_bounds().get_bounds().center(),
-        size(px(760.), px(480.)),
+pub(super) fn open(parent: &Window, account: Entity<AccountState>, cx: &mut App) {
+    open_child_window(
+        ChildWindow::Login,
+        parent,
+        ChildWindowOptions {
+            title: "登录",
+            size: size(px(760.), px(480.)),
+            min_size: Some(size(px(680.), px(440.))),
+            resizable: true,
+            minimizable: true,
+            hide_minimize_traffic_light: false,
+        },
+        |_, _, _| {},
+        move |window, cx| cx.new(|cx| LoginWindow::new(account, window, cx)),
+        cx,
     );
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        display_id: parent.display(cx).map(|display| display.id()),
-        titlebar: Some(TitlebarOptions {
-            title: Some(format!("登录 - {}", crate::desktop::APP_NAME).into()),
-            appears_transparent: true,
-            ..Default::default()
-        }),
-        app_owns_titlebar_drag: true,
-        window_decorations: crate::desktop::window_decorations(),
-        // 允许拖拽缩放：双栏内容弹性自适应，仅设置下限防止拖坏布局。
-        is_resizable: true,
-        is_minimizable: true,
-        window_min_size: Some(size(px(680.), px(440.))),
-        ..Default::default()
-    };
-    match gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| LoginWindow::new(account, window, cx))
-    }) {
-        Ok((handle, _)) => Some(handle),
-        Err(error) => {
-            log::warn!("打开登录窗口失败：{error}");
-            None
-        }
-    }
 }
 
 pub(super) struct LoginWindow {
@@ -103,13 +75,10 @@ pub(super) struct LoginWindow {
 
 impl LoginWindow {
     fn new(account: Entity<AccountState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // 隐藏红绿灯里的绿灯（最大化按钮）：登录窗允许拖拽缩放，但不应该被一拉满。
-        // gpui 的 WindowOptions 没有这个开关，只能对原生 NSWindow 设 style mask。
-        #[cfg(target_os = "macos")]
-        super::components::hide_traffic_lights(window, false);
         let subscription = cx.observe_in(&account, window, |this, account, window, cx| {
             // 登录成功即关窗：这个窗口只承担“登录”职责，成功后没有存在的必要。
             if account.read(cx).profile.user_id != 0 {
+                desktop::set_child_window(ChildWindow::Login, None, cx);
                 window.remove_window();
                 return;
             }

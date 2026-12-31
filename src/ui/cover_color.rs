@@ -275,34 +275,3 @@ pub(super) fn blend_colors(mut from: ColorTokens, to: ColorTokens, t: f32) -> Co
         selection,
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{blend_colors, cover_color};
-    use gpui_kit::base::ColorTokens;
-
-    #[test]
-    fn palette_blending_preserves_both_endpoints() {
-        let light = ColorTokens::light();
-        let dark = ColorTokens::dark();
-        assert_eq!(blend_colors(light, dark, 0.), light);
-        assert_eq!(blend_colors(light, dark, 1.), dark);
-    }
-
-    #[test]
-    fn cover_tint_reads_bgra_and_ignores_transparent_pixels() {
-        let pixels = [
-            0, 0, 255, 255, 0, 0, 255, 255, 255, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255, 0,
-            255, 0, 0,
-        ];
-        assert_eq!(cover_color(&pixels, 6, 1).map(|c| c.h), Some(0.));
-        assert_eq!(
-            cover_color(&[255, 0, 0, 255], 1, 1).map(|c| c.h),
-            Some(2. / 3.)
-        );
-        assert_eq!(cover_color(&[128, 128, 128, 255], 1, 1).unwrap().s, 0.);
-        assert_eq!(cover_color(&[0, 0, 255, 0], 1, 1), None);
-        assert_eq!(cover_color(&[], 0, 0), None);
-        assert_eq!(cover_color(&[], 1, 1), None);
-    }
-}

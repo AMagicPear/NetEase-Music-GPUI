@@ -9,6 +9,7 @@ use crate::state::resource::request;
 
 #[derive(Clone)]
 pub struct SongsCollected {
+    pub request_id: u64,
     /// 新建歌单失败时为 0。
     pub playlist_id: u64,
     pub result: Result<(), String>,
@@ -17,14 +18,20 @@ pub struct SongsCollected {
 impl EventEmitter<SongsCollected> for MusicLibrary {}
 
 impl MusicLibrary {
-    pub fn collect_songs(&mut self, playlist_id: u64, songs: Vec<Song>, cx: &mut Context<Self>) {
+    pub fn collect_songs(
+        &mut self,
+        playlist_id: u64,
+        songs: Vec<Song>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        let request_id = self.next_collect_request_id();
         if songs.is_empty() {
-            self.report_collection(playlist_id, Err("没有要收藏的歌曲".into()), cx);
-            return;
+            self.report_collection(request_id, playlist_id, Err("没有要收藏的歌曲".into()), cx);
+            return request_id;
         }
         if self.user_id == 0 {
-            self.report_collection(playlist_id, Err("请先登录后再收藏".into()), cx);
-            return;
+            self.report_collection(request_id, playlist_id, Err("请先登录后再收藏".into()), cx);
+            return request_id;
         }
         let Some(playlist) = self
             .playlists()
@@ -32,18 +39,20 @@ impl MusicLibrary {
             .find(|playlist| playlist.id == playlist_id)
         else {
             self.report_collection(
+                request_id,
                 playlist_id,
                 Err("歌单已不在列表里，请重新打开收藏窗口".into()),
                 cx,
             );
-            return;
+            return request_id;
         };
         // 喜欢列表只认 like 接口，不能使用普通歌单的歌曲接口。
         if playlist.special_type == 5 {
-            self.like_songs(songs, playlist_id, cx);
+            self.like_songs(request_id, songs, playlist_id, cx);
         } else {
-            self.add_songs(playlist_id, songs, cx);
+            self.add_songs(request_id, playlist_id, songs, cx);
         }
+        request_id
     }
 
     pub fn create_playlist_and_collect(
@@ -51,19 +60,20 @@ impl MusicLibrary {
         name: String,
         songs: Vec<Song>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> u64 {
+        let request_id = self.next_collect_request_id();
         let name = name.trim().to_owned();
         if self.user_id == 0 {
-            self.report_collection(0, Err("请先登录后再收藏".into()), cx);
-            return;
+            self.report_collection(request_id, 0, Err("请先登录后再收藏".into()), cx);
+            return request_id;
         }
         if name.is_empty() {
-            self.report_collection(0, Err("歌单名不能为空".into()), cx);
-            return;
+            self.report_collection(request_id, 0, Err("歌单名不能为空".into()), cx);
+            return request_id;
         }
         if songs.is_empty() {
-            self.report_collection(0, Err("没有要收藏的歌曲".into()), cx);
-            return;
+            self.report_collection(request_id, 0, Err("没有要收藏的歌曲".into()), cx);
+            return request_id;
         }
         let song_ids = songs.iter().map(|song| song.id).collect();
         let generation = self.generation;
@@ -87,15 +97,27 @@ impl MusicLibrary {
                         playlist.track_count = added;
                         let playlist_id = playlist.id;
                         library.insert_playlist(playlist);
-                        library.report_collection(playlist_id, error.map_or(Ok(()), Err), cx);
+                        library.report_collection(
+                            request_id,
+                            playlist_id,
+                            error.map_or(Ok(()), Err),
+                            cx,
+                        );
                     }
-                    Err(message) => library.report_collection(0, Err(message), cx),
+                    Err(message) => library.report_collection(request_id, 0, Err(message), cx),
                 }
             },
         );
+        request_id
     }
 
-    fn add_songs(&mut self, playlist_id: u64, songs: Vec<Song>, cx: &mut Context<Self>) {
+    fn add_songs(
+        &mut self,
+        request_id: u64,
+        playlist_id: u64,
+        songs: Vec<Song>,
+        cx: &mut Context<Self>,
+    ) {
         let song_ids = songs.iter().map(|song| song.id).collect();
         let generation = self.generation;
         let api = MusicApi::global(cx);
@@ -120,14 +142,25 @@ impl MusicLibrary {
                     // 分批请求可能部分成功，失败也要记下已经添加的数量。
                     playlist.track_count += added;
                 }
-                library.report_collection(playlist_id, error.map_or(Ok(()), Err), cx);
+                library.report_collection(request_id, playlist_id, error.map_or(Ok(()), Err), cx);
             },
         );
     }
 
-    fn like_songs(&mut self, songs: Vec<Song>, playlist_id: u64, cx: &mut Context<Self>) {
+    fn like_songs(
+        &mut self,
+        request_id: u64,
+        songs: Vec<Song>,
+        playlist_id: u64,
+        cx: &mut Context<Self>,
+    ) {
         if self.likes.value().is_none() {
-            self.report_collection(playlist_id, Err("喜欢列表尚未加载，请稍后重试".into()), cx);
+            self.report_collection(
+                request_id,
+                playlist_id,
+                Err("喜欢列表尚未加载，请稍后重试".into()),
+                cx,
+            );
             return;
         }
         let pending: Vec<Song> = songs
@@ -135,7 +168,7 @@ impl MusicLibrary {
             .filter(|song| !self.is_liked(song.id) && !self.pending_likes.contains(&song.id))
             .collect();
         if pending.is_empty() {
-            self.report_collection(playlist_id, Ok(()), cx);
+            self.report_collection(request_id, playlist_id, Ok(()), cx);
             return;
         }
         for song in &pending {
@@ -163,7 +196,7 @@ impl MusicLibrary {
                         library.set_liked_locally(song, false);
                     }
                 }
-                library.report_collection(playlist_id, error.map_or(Ok(()), Err), cx);
+                library.report_collection(request_id, playlist_id, error.map_or(Ok(()), Err), cx);
             },
         );
         cx.notify();
@@ -172,6 +205,7 @@ impl MusicLibrary {
     // 校验失败也必须通知结果，否则弹窗会一直停在提交状态。
     fn report_collection(
         &self,
+        request_id: u64,
         playlist_id: u64,
         result: Result<(), String>,
         cx: &mut Context<Self>,
@@ -180,6 +214,7 @@ impl MusicLibrary {
             log::warn!("collect songs: {error}");
         }
         cx.emit(SongsCollected {
+            request_id,
             playlist_id,
             result,
         });

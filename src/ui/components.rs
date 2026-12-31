@@ -10,8 +10,8 @@ use gpui_kit::base::input::InputState;
 use crate::ui::theme::PRESSED_ICON_ALPHA;
 
 mod balloon;
+mod child_window;
 mod collect_window;
-mod drag_preview;
 mod message_panel;
 mod play_queue;
 mod player_bar;
@@ -31,8 +31,10 @@ mod vinyl_stage;
 mod virtual_table;
 mod volume_control;
 
+pub(in crate::ui) use child_window::{
+    ChildWindowOptions, child_window_close_button, open_child_window,
+};
 pub use collect_window::open_collect_window;
-pub use drag_preview::ResizeDragPreview;
 pub use player_bar::{PLAYER_BAR_HEIGHT, PlayerBar};
 pub use playing_indicator::PlayingIndicator;
 pub(in crate::ui) use selectable_text::SelectableText;
@@ -42,9 +44,10 @@ pub use song_menu::{Collect, PlayNext, show_song_menu};
 // 子模块与 ui 模块（shell）都通过这里取名。
 pub(in crate::ui) use popover::{SURFACE_RADIUS, SurfacePopover, surface_shadow};
 pub use song_table::{
-    ACTION_BUTTON_HEIGHT, ACTION_BUTTON_PADDING, DURATION_COLUMN_WIDTH, KeepRowHover,
-    LIKE_COLUMN_WIDTH, SECONDARY_FONT_WEIGHT, SongDisplay, centered_empty, hovered_row_after,
-    index_column_width, play_all_button, play_count_label, row_hover_icon, title_with_subtitle,
+    ACTION_BUTTON_HEIGHT, SECONDARY_FONT_WEIGHT, SongDisplay, SongRowIds, SongRowProps,
+    centered_empty, download_action_button, hovered_row_after, icon_action_button,
+    index_column_width, play_all_button, play_count_label, show_song_list_more_menu,
+    song_row_cells, song_table_columns,
 };
 pub use spinner::spinner;
 pub use tab_bar::{TabBar, TabChanged, TabItem};
@@ -55,7 +58,7 @@ pub(in crate::ui) use vinyl::{RotationClock, Vinyl};
 pub use vinyl_stage::{Tonearm, vinyl_stage};
 pub use virtual_table::{
     CELL_PADDING, COLUMN_GAP, HEADER_HEIGHT, PAGE_SIDE_PADDING, ROW_HEIGHT, TableColumn,
-    virtual_table,
+    VirtualTable,
 };
 
 // 浮层都用 deferred 绘制，数字大的画得更晚、盖在上面。
@@ -274,4 +277,17 @@ pub(super) fn artist_label(
     }
     gpui::StyledText::new(text)
         .with_highlights(gpui::combine_highlights(hits, grays).collect::<Vec<_>>())
+}
+
+/// 拖动分隔条时跟着鼠标走的零尺寸空拖影。
+pub struct ResizeDragPreview;
+
+impl gpui::Render for ResizeDragPreview {
+    fn render(
+        &mut self,
+        _window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        div().size(px(0.))
+    }
 }

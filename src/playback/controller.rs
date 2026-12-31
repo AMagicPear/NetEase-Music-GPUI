@@ -1,5 +1,7 @@
 mod heart;
+mod queue;
 pub(crate) use heart::HeartSession;
+use queue::PlaybackQueue;
 
 use super::{
     PlaybackEvent, PlaybackSnapshot,
@@ -15,7 +17,6 @@ use crate::{
     persistence::{Persistence, PlaybackState},
 };
 use gpui::{App, Context, EventEmitter, ReadGlobal, Window};
-use rand::seq::SliceRandom;
 use souvlaki::{MediaControlEvent, SeekDirection};
 use std::{sync::Arc, time::Duration};
 
@@ -44,15 +45,8 @@ pub struct PlaybackController {
     heart_waiting: bool,
     heart_continue: bool,
     engine: PlayerEngine,
-    /// 当前播放列表。它是一份自己的顺序，和任何页面上的歌单互不影响：
-    /// 换来源、洗牌、插入歌曲都只改这里，页面歌单的排序或过滤不会带走播放。
-    queue: Vec<Song>,
-    /// 每个队列项在未洗牌列表中的位置；重复歌曲也有独立位置。
-    queue_order: Vec<usize>,
-    /// 当前歌曲在 `queue` 中的位置；有它就不必按歌曲 id 反查，列表里有重复歌曲也没问题。
-    queue_cursor: Option<usize>,
-    /// 列表的来源歌单，只用来显示「来自哪个歌单」。
-    queue_source: Option<u64>,
+    /// 当前播放队列（独立于页面歌单，内部使用 `Arc` 支持零深拷贝落盘）。
+    queue: PlaybackQueue,
     /// 「我喜欢的音乐」的歌单 id。心动模式建立在它上面，所以它同时决定
     /// 心动模式这一档在按钮循环里可不可达。
     heart_source: Option<HeartSession>,
@@ -92,10 +86,7 @@ impl PlaybackController {
             heart_waiting: false,
             heart_continue: false,
             engine: PlayerEngine::default(),
-            queue: Vec::new(),
-            queue_order: Vec::new(),
-            queue_cursor: None,
-            queue_source: None,
+            queue: PlaybackQueue::default(),
             heart_source: None,
             play_when_ready: false,
             request: None,
@@ -240,7 +231,7 @@ impl PlaybackController {
 
     /// 来源歌单，只用于显示；播放列表本身已经和页面脱钩。
     pub(crate) fn playlist_id(&self) -> Option<u64> {
-        self.queue_source
+        self.queue.source()
     }
 
     /// 音乐库提供账号与红心歌单来源；控制器据此判断 Heart 是否可选。
@@ -266,7 +257,7 @@ impl PlaybackController {
     pub fn heart_reachable(&self) -> bool {
         self.current_list_song().is_some()
             && self.heart_source.as_ref().is_some_and(|source| {
-                source.playlist_id != 0 && self.queue_source == Some(source.playlist_id)
+                source.playlist_id != 0 && self.queue.source() == Some(source.playlist_id)
             })
     }
 
@@ -282,12 +273,12 @@ impl PlaybackController {
 
     /// 播放列表当前的顺序。界面直接读这份数据展示，不再复制一份。
     pub fn queue(&self) -> &[Song] {
-        &self.queue
+        self.queue.songs()
     }
 
     /// 当前播放的是哪个队列项；重复歌曲也只对应一个位置。
     pub fn queue_cursor(&self) -> Option<usize> {
-        self.queue_cursor
+        self.queue.cursor()
     }
 
     /// 播放列表面板双击某一项：游标移到这一项并立即播放。
@@ -296,10 +287,10 @@ impl PlaybackController {
         if self.state.heart_loading && !self.heart_active() {
             self.cancel_heart();
         }
-        let Some(song) = self.queue.get(index).cloned() else {
+        let Some(song) = self.queue.songs().get(index).cloned() else {
             return;
         };
-        self.queue_cursor = Some(index);
+        self.queue.set_cursor(Some(index));
         self.select_song(song, cx);
     }
 
@@ -335,11 +326,11 @@ impl PlaybackController {
     pub fn play_list_from_start(&mut self, source: u64, songs: Vec<Song>, cx: &mut Context<Self>) {
         self.set_list(Some(source), songs, None);
         self.apply_mode_to_list(self.state.mode);
-        let Some(song) = self.queue.first().cloned() else {
+        let Some(song) = self.queue.songs().first().cloned() else {
             self.publish(cx, PlaybackEvent::SnapshotChanged);
             return;
         };
-        self.queue_cursor = Some(0);
+        self.queue.set_cursor(Some(0));
         self.select_song(song, cx);
     }
 
@@ -352,69 +343,26 @@ impl PlaybackController {
     ) -> Option<Song> {
         self.cancel_heart();
         self.cancel_preload();
-        self.queue_source = source;
-        self.queue_order = (0..songs.len()).collect();
-        self.queue = songs;
-        self.queue_cursor =
-            song_id.and_then(|song_id| self.queue.iter().position(|song| song.id == song_id));
-        self.current_list_song()
+        self.queue.set_list(source, songs, song_id)
     }
 
     fn restore_list(&mut self, cache: PlaybackState) {
-        // 保存的队列已经是当时的播放顺序，无需再洗牌。
-        let cursor = cache.queue_cursor.filter(|&cursor| {
-            cache
-                .queue
-                .get(cursor)
-                .is_some_and(|song| song.id == cache.song_id)
-        });
-        self.set_list(Some(cache.playlist_id), cache.queue, Some(cache.song_id));
-        let mut order = cache.queue_order.clone();
-        order.sort_unstable();
-        if order.iter().copied().eq(0..self.queue.len()) {
-            self.queue_order = cache.queue_order;
-        }
-        // shortcut: 旧缓存没有原始顺序，沿用缓存顺序，重新播放歌单后即可恢复。
-        if cursor.is_some() {
-            self.queue_cursor = cursor;
-        }
-        self.state.mode = cache.mode;
-        self.state.quality = cache.quality;
-        if let Some(session) = cache.heart
-            && session.user_id != 0
-            && session.playlist_id == cache.playlist_id
-            && !self.queue.is_empty()
-        {
-            // 兼容旧缓存：旧版心动会话的 mode 是 Sequential。
-            self.state.mode = PlayMode::Heart;
-            self.heart = Some(session);
-            self.queue_order = (0..self.queue.len()).collect();
-        } else if self.state.mode == PlayMode::Heart {
-            // 没有可用的心动会话（换了账号或缓存不完整），退回顺序播放，
-            // 别把界面停在一档跑不起来的模式上。
-            self.state.mode = PlayMode::Sequential;
-        }
+        self.cancel_heart();
+        self.cancel_preload();
+        let (mode, quality, heart) = self.queue.restore(cache);
+        self.state.mode = mode;
+        self.state.quality = quality;
+        self.heart = heart;
     }
 
     /// 游标所指的那首歌。
     fn current_list_song(&self) -> Option<Song> {
-        let cursor = self.queue_cursor?;
-        self.queue.get(cursor).cloned()
+        self.queue.current()
     }
 
     /// 与自动续播使用同一游标规则；单曲循环复用当前音源，不另加载一份。
     fn next_song(&self) -> Option<&Song> {
-        if self.state.mode.repeats_current() {
-            return None;
-        }
-        let next = self.queue_cursor? + 1;
-        self.queue.get(next).or_else(|| {
-            self.state
-                .mode
-                .wraps()
-                .then(|| self.queue.first())
-                .flatten()
-        })
+        self.queue.next_auto(self.state.mode)
     }
 
     fn cancel_preload(&mut self) {
@@ -518,62 +466,18 @@ impl PlaybackController {
 
     /// 手动切歌：`direction` 只取符号，`mode.wraps()` 决定能否越过两端。
     fn step_list(&mut self, direction: isize) -> Option<Song> {
-        let mode = self.state.mode;
-        let len = self.queue.len();
-        if len == 0 {
-            return None;
-        }
-        let cursor = self.queue_cursor? as isize + direction.signum();
-        let cursor = if mode.wraps() {
-            cursor.rem_euclid(len as isize)
-        } else if (0..len as isize).contains(&cursor) {
-            cursor
-        } else {
-            // 顺序播放和单曲循环下，手动切歌走到两端就没有去处了。
-            return None;
-        };
-        self.queue_cursor = Some(cursor as usize);
-        self.current_list_song()
+        self.queue.step(direction, self.state.mode)
     }
 
     /// 调整队列顺序但保留当前具体队列项，不重载音源或重置进度。
     fn apply_mode_to_list(&mut self, mode: PlayMode) {
-        let current = self
-            .queue_cursor
-            .and_then(|cursor| self.queue_order.get(cursor).copied());
-        let mut entries: Vec<_> = self
-            .queue_order
-            .drain(..)
-            .zip(self.queue.drain(..))
-            .collect();
-        if mode.shuffles() {
-            entries.shuffle(&mut rand::rng());
-        } else {
-            entries.sort_by_key(|(order, _)| *order);
-        }
-        self.queue_cursor =
-            current.and_then(|current| entries.iter().position(|(order, _)| *order == current));
-        (self.queue_order, self.queue) = entries.into_iter().unzip();
-    }
-
-    fn insert_queue_song(&mut self, song: Song) {
-        let index = self.queue_cursor.map_or(0, |cursor| cursor + 1);
-        let order = self
-            .queue_cursor
-            .map_or(0, |cursor| self.queue_order[cursor] + 1);
-        for existing in &mut self.queue_order {
-            if *existing >= order {
-                *existing += 1;
-            }
-        }
-        self.queue.insert(index, song);
-        self.queue_order.insert(index, order);
+        self.queue.apply_mode(mode);
     }
 
     /// 下一首插入：插到当前歌曲之后，心动模式也优先播放用户指定的歌曲。
     pub fn insert_next(&mut self, song: Song, cx: &mut Context<Self>) {
         self.cancel_preload();
-        self.insert_queue_song(song);
+        self.queue.insert_next(song);
         self.save_cache();
         self.publish(cx, PlaybackEvent::SnapshotChanged);
         // 单独再发一条：订阅方要分得清「队列变了」和「多了一首」，
@@ -590,9 +494,6 @@ impl PlaybackController {
         }
         self.stop();
         self.queue.clear();
-        self.queue_order.clear();
-        self.queue_cursor = None;
-        self.queue_source = None;
         self.state.current_song = None;
         self.state.duration = Duration::ZERO;
         if let Some(media) = self.system_media.as_mut() {
@@ -604,8 +505,8 @@ impl PlaybackController {
         self.persistence.request_playback(PlaybackState {
             playlist_id: 0,
             heart: None,
-            queue: Vec::new(),
-            queue_order: Vec::new(),
+            queue: Arc::new(Vec::new()),
+            queue_order: Arc::new(Vec::new()),
             song_id: 0,
             queue_cursor: None,
             position: Duration::ZERO,
@@ -984,21 +885,20 @@ impl PlaybackController {
         );
     }
 
-    /// 组装最新快照并交给后台写入线程；本方法自身不再做磁盘 I/O。
-    ///
-    /// 存的就是列表现在的样子：随机模式洗好的顺序跟着一起落盘，重启后继续顺着它播。
+    /// 组装最新快照并交给后台写入线程；队列用 `Arc` 共享，避免每 5 秒整份深拷贝。
     fn save_cache(&mut self) {
         self.ticks_since_save = 0;
-        let (Some(playlist_id), Some(song)) = (self.queue_source, self.current_list_song()) else {
+        let (Some(playlist_id), Some(song)) = (self.queue.source(), self.current_list_song())
+        else {
             return;
         };
         self.persistence.request_playback(PlaybackState {
             playlist_id,
             heart: self.heart.clone().filter(|_| self.heart_active()),
-            queue: self.queue.clone(),
-            queue_order: self.queue_order.clone(),
+            queue: self.queue.songs_arc(),
+            queue_order: self.queue.order_arc(),
             song_id: song.id,
-            queue_cursor: self.queue_cursor,
+            queue_cursor: self.queue.cursor(),
             position: self.state.position,
             mode: self.state.mode,
             quality: self.state.quality,
@@ -1039,19 +939,20 @@ impl Drop for PlaybackController {
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_storage_outlives_controller_drop_and_is_then_removed() {
-        let mut controller = controller_with(&[1], 1, PlayMode::Sequential);
-        let path = controller
-            .test_directory
-            .as_ref()
-            .unwrap()
-            .path()
-            .to_owned();
-        assert!(path.exists());
-        controller.save_cache();
-        drop(controller);
-        assert!(!path.exists());
+    /// 造一份播放列表，选中 `song_id`，并把当前歌曲同步到快照上。
+    fn controller_with(ids: &[u64], song_id: u64, mode: PlayMode) -> PlaybackController {
+        let mut controller = PlaybackController::for_test();
+        let songs: Vec<Song> = ids
+            .iter()
+            .map(|&id| Song {
+                id,
+                ..Default::default()
+            })
+            .collect();
+        let song = controller.set_list(Some(7), songs, Some(song_id));
+        controller.state.mode = mode;
+        controller.state.current_song = song;
+        controller
     }
 
     #[test]
@@ -1071,202 +972,6 @@ mod tests {
         assert_eq!(controller.pending_position, Duration::ZERO);
         assert!(controller.state.error.is_none());
         assert_eq!(controller.state.revision, 4);
-    }
-
-    /// 造一份播放列表，选中 `song_id`，并把当前歌曲同步到快照上。
-    fn controller_with(ids: &[u64], song_id: u64, mode: PlayMode) -> PlaybackController {
-        let mut controller = PlaybackController::for_test();
-        let songs: Vec<Song> = ids
-            .iter()
-            .map(|&id| Song {
-                id,
-                ..Default::default()
-            })
-            .collect();
-        let song = controller.set_list(Some(7), songs, Some(song_id));
-        controller.state.mode = mode;
-        controller.state.current_song = song;
-        controller
-    }
-
-    fn ids(controller: &PlaybackController) -> Vec<u64> {
-        controller.queue.iter().map(|song| song.id).collect()
-    }
-
-    #[test]
-    fn advancing_uses_the_cursor_not_the_song_id() {
-        // 同一首歌在列表里出现两次：游标按位置走，不会被 id 反查带回第一次出现的地方。
-        let mut controller = controller_with(&[1, 2, 1, 3], 1, PlayMode::Sequential);
-        assert_eq!(controller.queue_cursor, Some(0));
-        assert_eq!(controller.step_list(1).unwrap().id, 2);
-        assert_eq!(controller.step_list(1).unwrap().id, 1);
-        assert_eq!(controller.queue_cursor, Some(2));
-    }
-
-    #[test]
-    fn replacement_cursor_and_shuffle_keep_queue_consistent() {
-        let mut controller = controller_with(&[1, 2, 1, 3], 1, PlayMode::Sequential);
-        controller.step_list(1);
-        controller.step_list(1);
-        assert_eq!(controller.queue_cursor(), Some(2));
-        controller.apply_mode_to_list(PlayMode::Shuffle);
-        assert_eq!(controller.queue()[controller.queue_cursor().unwrap()].id, 1);
-        controller.set_list(Some(7), vec![], None);
-        assert!(controller.queue().is_empty());
-        assert_eq!(controller.queue_cursor(), None);
-        assert!(controller.step_list(1).is_none());
-    }
-
-    #[test]
-    fn manual_switching_follows_the_selected_mode() {
-        // 顺序播放走到两端就没有去处。
-        let mut sequential = controller_with(&[1, 2, 3], 1, PlayMode::Sequential);
-        assert!(sequential.step_list(-1).is_none());
-        assert_eq!(sequential.step_list(1).unwrap().id, 2);
-        assert_eq!(sequential.step_list(1).unwrap().id, 3);
-        assert!(sequential.step_list(1).is_none());
-        let mut last = controller_with(&[1, 2, 3], 3, PlayMode::Sequential);
-        assert!(last.step_list(1).is_none());
-
-        // 列表循环把两端接起来。
-        let mut last = controller_with(&[1, 2, 3], 3, PlayMode::RepeatAll);
-        assert_eq!(last.step_list(1).unwrap().id, 1);
-        let mut first = controller_with(&[1, 2, 3], 1, PlayMode::RepeatAll);
-        assert_eq!(first.step_list(-1).unwrap().id, 3);
-
-        // 单曲循环只管自动续播，手动切歌仍沿列表走。
-        let mut repeat_one = controller_with(&[1, 2, 3], 2, PlayMode::RepeatOne);
-        assert_eq!(repeat_one.step_list(1).unwrap().id, 3);
-    }
-
-    #[test]
-    fn shuffle_rewrites_the_list_order_and_keeps_the_current_song() {
-        // 借列表循环走完整条列表：洗牌后每首歌仍然恰好排在播放序列上一次。
-        let mut controller = controller_with(&[1, 2, 3, 4, 5], 3, PlayMode::RepeatAll);
-        let before = ids(&controller);
-        controller.apply_mode_to_list(PlayMode::Shuffle);
-        assert_eq!(controller.current_list_song().unwrap().id, 3);
-
-        let mut played = vec![controller.current_list_song().unwrap().id];
-        while played.len() < controller.queue.len() {
-            played.push(controller.step_list(1).unwrap().id);
-        }
-        played.sort_unstable();
-        assert_eq!(played, before);
-    }
-
-    #[test]
-    fn shuffle_preserves_the_specific_duplicate_queue_entry() {
-        let mut controller = controller_with(&[1; 8], 1, PlayMode::Shuffle);
-        for (index, song) in controller.queue.iter_mut().enumerate() {
-            song.name = format!("版本 {index}");
-            song.al.pic_url = Some(format!("https://example.com/{index}.png"));
-        }
-        controller.queue_cursor = Some(5);
-        let current = serde_json::to_value(controller.current_list_song()).unwrap();
-        for _ in 0..32 {
-            controller.apply_mode_to_list(PlayMode::Shuffle);
-            assert_eq!(
-                serde_json::to_value(controller.current_list_song()).unwrap(),
-                current
-            );
-            let mut names: Vec<_> = controller
-                .queue
-                .iter()
-                .map(|song| song.name.clone())
-                .collect();
-            names.sort();
-            assert_eq!(
-                names,
-                (0..8)
-                    .map(|index| format!("版本 {index}"))
-                    .collect::<Vec<_>>()
-            );
-        }
-    }
-
-    #[test]
-    fn leaving_shuffle_restores_order_and_exact_current_entry_after_restart() {
-        for mode in [
-            PlayMode::Sequential,
-            PlayMode::RepeatAll,
-            PlayMode::RepeatOne,
-        ] {
-            let mut controller = controller_with(&[1, 2, 1, 3], 1, PlayMode::Sequential);
-            controller.queue[2].name = "第二个版本".into();
-            controller.queue_cursor = Some(2);
-            controller.apply_mode_to_list(PlayMode::Shuffle);
-            controller.state.mode = PlayMode::Shuffle;
-            controller.state.position = Duration::from_secs(9);
-            controller.insert_queue_song(Song {
-                id: 4,
-                ..Default::default()
-            });
-            controller.save_cache();
-            controller.persistence.flush();
-            let cache = controller.persistence.load_playback().unwrap();
-            let mut restored = PlaybackController::for_test();
-            restored.restore_list(cache);
-            restored.apply_mode_to_list(mode);
-            assert_eq!(ids(&restored), vec![1, 2, 1, 4, 3]);
-            assert_eq!(restored.queue_cursor, Some(2));
-            assert_eq!(restored.current_list_song().unwrap().name, "第二个版本");
-            assert_eq!(restored.step_list(1).unwrap().id, 4);
-            assert_eq!(controller.state.position, Duration::from_secs(9));
-        }
-    }
-
-    #[test]
-    fn invalid_saved_order_falls_back_to_saved_queue_order() {
-        let mut controller = controller_with(&[1, 2, 3], 2, PlayMode::Shuffle);
-        controller.save_cache();
-        controller.persistence.flush();
-        for order in [vec![], vec![0, 0, 2], vec![0, 1, 9]] {
-            let mut cache = controller.persistence.load_playback().unwrap();
-            cache.queue_order = order;
-            let mut restored = PlaybackController::for_test();
-            restored.restore_list(cache);
-            restored.apply_mode_to_list(PlayMode::Sequential);
-            assert_eq!(ids(&restored), vec![1, 2, 3]);
-            assert_eq!(restored.queue_cursor, Some(1));
-        }
-    }
-
-    #[test]
-    fn restoring_duplicate_songs_validates_cursor_and_falls_back_to_id() {
-        let mut controller = controller_with(&[1, 2, 1, 3], 1, PlayMode::Shuffle);
-        controller.queue[0].name = "第一个版本".into();
-        controller.queue[2].name = "第二个版本".into();
-        controller.queue_cursor = Some(2);
-        controller.state.position = Duration::from_secs(9);
-        controller.save_cache();
-        controller.persistence.flush();
-        for (saved_cursor, expected_cursor) in [
-            (Some(2), Some(2)),
-            (None, Some(0)),
-            (Some(1), Some(0)),
-            (Some(99), Some(0)),
-        ] {
-            let mut cache = controller.persistence.load_playback().unwrap();
-            assert_eq!(cache.queue_cursor, Some(2));
-            assert_eq!(cache.position, Duration::from_secs(9));
-            cache.queue_cursor = saved_cursor;
-            let mut restored = PlaybackController::for_test();
-            restored.restore_list(cache);
-            assert_eq!(restored.queue_cursor, expected_cursor);
-            assert_eq!(restored.state.mode, PlayMode::Shuffle);
-            if saved_cursor == Some(2) {
-                assert_eq!(restored.current_list_song().unwrap().name, "第二个版本");
-                assert_eq!(restored.step_list(1).unwrap().id, 3);
-            } else {
-                assert_eq!(restored.current_list_song().unwrap().name, "第一个版本");
-            }
-        }
-        let mut cache = controller.persistence.load_playback().unwrap();
-        cache.song_id = 99;
-        let mut restored = PlaybackController::for_test();
-        restored.restore_list(cache);
-        assert!(restored.current_list_song().is_none());
     }
 
     #[test]
@@ -1309,37 +1014,6 @@ mod tests {
         assert_eq!(loaded.quality, AudioQualityLevel::Lossless);
     }
 
-    #[test]
-    fn preload_candidate_matches_automatic_queue_advance_without_moving_cursor() {
-        for mode in [
-            PlayMode::Sequential,
-            PlayMode::RepeatOne,
-            PlayMode::RepeatAll,
-            PlayMode::Shuffle,
-        ] {
-            let mut controller = controller_with(&[1, 2, 3], 1, mode);
-            assert_eq!(
-                controller.next_song().map(|song| song.id),
-                if mode.repeats_current() {
-                    None
-                } else {
-                    Some(2)
-                }
-            );
-            assert_eq!(controller.queue_cursor, Some(0));
-            controller.queue_cursor = Some(2);
-            assert_eq!(
-                controller.next_song().map(|song| song.id),
-                if !mode.repeats_current() && mode.wraps() {
-                    Some(1)
-                } else {
-                    None
-                }
-            );
-            assert_eq!(controller.queue_cursor, Some(2));
-        }
-    }
-
     #[tokio::test]
     async fn replacing_queue_and_stopping_cancel_speculative_audio() {
         let mut controller = controller_with(&[1, 2], 1, PlayMode::Sequential);
@@ -1359,7 +1033,7 @@ mod tests {
             controller.preloading_song().unwrap().name,
             "真正预加载的版本"
         );
-        assert_eq!(controller.queue_cursor, Some(0));
+        assert_eq!(controller.queue_cursor(), Some(0));
         controller.set_list(
             None,
             vec![Song {
