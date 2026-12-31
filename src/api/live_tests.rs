@@ -6,6 +6,26 @@ use futures::AsyncReadExt;
 use gpui::http_client::HttpClient;
 
 #[test]
+#[ignore = "需要登录会话（或 COOKIE 环境变量）和网络连接"]
+fn song_source_can_resolve_real_playback_url() {
+    let api = MusicApi::from_env().expect("无法获取登录会话");
+    let songs = api
+        .runtime
+        .block_on(MusicApi::daily_songs(api.client.clone()))
+        .expect("每日推荐失败");
+    let song = songs.first().expect("每日推荐为空");
+    let source = api
+        .runtime
+        .block_on(MusicApi::song_source(
+            api.client.clone(),
+            song.id,
+            crate::models::AudioQualityLevel::Standard,
+        ))
+        .expect("获取播放地址失败");
+    assert!(source.url.starts_with("http"));
+}
+
+#[test]
 #[ignore = "需要登录会话和网络连接，且红心歌单非空"]
 fn heart_mode_can_load_real_recommendations() {
     let api = MusicApi::from_env().expect("无法获取登录会话");

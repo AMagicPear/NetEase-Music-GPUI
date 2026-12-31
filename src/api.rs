@@ -26,6 +26,8 @@ pub struct MusicApi {
     /// 当前登录会话的 Cookie 串。SDK 的客户端不暴露原始 Cookie，写评论要从中
     /// 取 csrf，只能在这里留一份；登录 / 登出时同步更新。
     pub cookie: Option<String>,
+    /// 本机持久化的设备标识，供主客户端与登录等临时客户端复用，避免每次重启变新设备。
+    device_id: Option<String>,
     pub session_generation: u64,
     http: Arc<reqwest_client::ReqwestClient>,
     audio_http: reqwest::Client,
@@ -34,9 +36,21 @@ pub struct MusicApi {
 impl Global for MusicApi {}
 
 impl MusicApi {
+    pub fn new_client(&self, cookie: Option<String>) -> ApiClient {
+        Self::build_client(cookie, self.device_id.as_deref())
+    }
+
+    fn build_client(cookie: Option<String>, device_id: Option<&str>) -> ApiClient {
+        let mut client = create_client(cookie);
+        if let Some(device_id) = device_id {
+            client.set_device_id(device_id.to_owned());
+        }
+        client
+    }
+
     pub fn set_session(&mut self, cookie: Option<String>) {
         self.session_generation = self.session_generation.wrapping_add(1);
-        self.client = create_client(cookie.clone());
+        self.client = self.new_client(cookie.clone());
         self.cookie = cookie;
     }
 
@@ -51,12 +65,13 @@ impl MusicApi {
     /// 真实接口测试优先使用 COOKIE，缺省时读取已保存的会话。
     #[cfg(test)]
     pub fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
+        let persistence = crate::persistence::Persistence::new().ok();
         let cookie = std::env::var("COOKIE")
             .ok()
             .filter(|cookie| !cookie.trim().is_empty())
             .or_else(|| {
-                crate::persistence::Persistence::new()
-                    .ok()
+                persistence
+                    .as_ref()
                     .and_then(|persistence| persistence.load_session().ok())
                     .flatten()
             })
@@ -66,11 +81,22 @@ impl MusicApi {
                     "没有 COOKIE 环境变量，也没有已保存的登录会话",
                 )
             })?;
+        let device_id = persistence
+            .as_ref()
+            .and_then(|persistence| persistence.load_or_create_device_id().ok());
 
-        Self::new(Some(cookie))
+        Self::with_device_id(Some(cookie), device_id)
     }
 
+    #[cfg(test)]
     pub fn new(cookie: Option<String>) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_device_id(cookie, None)
+    }
+
+    pub fn with_device_id(
+        cookie: Option<String>,
+        device_id: Option<String>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let runtime = Runtime::new()?;
         let audio_http = reqwest::Client::builder()
             .no_proxy()
@@ -95,8 +121,9 @@ impl MusicApi {
             Arc::new(reqwest_client::ReqwestClient::from(image_http))
         };
         Ok(Self {
-            client: create_client(cookie.clone()),
+            client: Self::build_client(cookie.clone(), device_id.as_deref()),
             cookie,
+            device_id,
             session_generation: 0,
             runtime,
             http,

@@ -36,8 +36,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         log::warn!("读取登录凭据失败：{error}");
         None
     });
+    let device_id = match persistence.load_or_create_device_id() {
+        Ok(id) => Some(id),
+        Err(error) => {
+            log::warn!("读取设备标识失败：{error}");
+            None
+        }
+    };
     let has_session = cookie.is_some();
-    let api = api::MusicApi::new(cookie)?;
+    let api = api::MusicApi::with_device_id(cookie, device_id)?;
     let application = gpui_kit::application()
         .with_http_client(api.http_client())
         .with_assets(assets)

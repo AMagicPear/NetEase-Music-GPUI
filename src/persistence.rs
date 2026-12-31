@@ -187,6 +187,38 @@ impl Persistence {
         }
     }
 
+    /// 读取或首次生成本机持久化的 52 位十六进制 `deviceId`，跨重启与登录态复用。
+    pub fn load_or_create_device_id(&self) -> io::Result<String> {
+        let path = self.directory.join("device.id");
+        match fs::read_to_string(&path) {
+            Ok(id) => {
+                let id = id.trim();
+                if valid_device_id(id) {
+                    return Ok(id.to_owned());
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {}
+            Err(error) => return Err(error),
+        }
+        let id = ncm_api_rs::util::device::generate_device_id();
+        fs::create_dir_all(&self.directory)?;
+        let mut temporary = tempfile::NamedTempFile::new_in(&self.directory)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temporary
+                .as_file()
+                .set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        temporary.write_all(id.as_bytes())?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(path).map_err(|error| error.error)?;
+        #[cfg(unix)]
+        fs::File::open(&self.directory)?.sync_all()?;
+        Ok(id)
+    }
+
     pub fn load_playback(&self) -> Option<PlaybackState> {
         let bytes = fs::read(self.directory.join("playback.json")).ok()?;
         serde_json::from_slice(&bytes).ok()
@@ -211,6 +243,13 @@ impl Persistence {
                 .unwrap_or_else(|error| error.into_inner());
         }
     }
+}
+
+fn valid_device_id(id: &str) -> bool {
+    id.len() == 52
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'A'..=b'F'))
 }
 
 fn write_loop(directory: PathBuf, writer: Arc<Writer>) {
@@ -254,6 +293,20 @@ fn write_playback(directory: &Path, state: &PlaybackState) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_id_is_persisted_and_repaired_when_corrupted() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Persistence::at(directory.path().join("data"));
+        let first = store.load_or_create_device_id().unwrap();
+        assert!(valid_device_id(&first));
+        assert_eq!(store.load_or_create_device_id().unwrap(), first);
+
+        fs::write(store.directory.join("device.id"), "bad-id\n").unwrap();
+        let repaired = store.load_or_create_device_id().unwrap();
+        assert!(valid_device_id(&repaired));
+        assert_eq!(store.load_or_create_device_id().unwrap(), repaired);
+    }
 
     #[test]
     fn session_round_trips_replaces_and_clears() {

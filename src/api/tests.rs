@@ -7,7 +7,7 @@ use gpui::http_client::HttpClient;
 async fn local_api_server(
     http_status: u16,
     body: serde_json::Value,
-) -> (String, tokio::task::JoinHandle<()>) {
+) -> (String, tokio::task::JoinHandle<String>) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -40,6 +40,7 @@ async fn local_api_server(
             body.len()
         );
         socket.write_all(response.as_bytes()).await.unwrap();
+        String::from_utf8_lossy(&request).into_owned()
     });
     (domain, server)
 }
@@ -206,5 +207,88 @@ fn direct_http_clients_ignore_proxy_environment() {
         assert_eq!(response.status, 200);
         assert_eq!(response.body, body);
         server.await.unwrap();
+    });
+}
+
+fn parse_http_header(raw_request: &str, name: &str) -> String {
+    let head = raw_request.split("\r\n\r\n").next().unwrap_or_default();
+    let target = name.to_ascii_lowercase();
+    head.lines()
+        .skip(1)
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.trim()
+                .eq_ignore_ascii_case(&target)
+                .then(|| value.trim().to_owned())
+        })
+        .unwrap_or_default()
+}
+
+fn decrypt_eapi_body(raw_request: &str) -> (String, serde_json::Value) {
+    let body = raw_request.split("\r\n\r\n").nth(1).unwrap_or_default();
+    let params = body
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("params="))
+        .expect("EAPI 请求体缺少 params");
+    ncm_api_rs::crypto::eapi_req_decrypt(params).expect("EAPI params 解密失败")
+}
+
+#[test]
+fn eapi_requests_keep_client_identity_consistent_and_reuse_device_id() {
+    let device_id = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123";
+    let mut api = MusicApi::with_device_id(None, Some(device_id.into())).unwrap();
+    api.set_session(Some("MUSIC_U=token; NMTID=session-nmtid".into()));
+
+    api.runtime.block_on(async {
+        let (domain, server) = local_api_server(200, serde_json::json!({"code": 200})).await;
+        let response = api
+            .client
+            .request(
+                "/api/song/enhance/player/url/v1",
+                serde_json::json!({"ids": "[1]", "level": "standard"}),
+                ncm_api_rs::RequestOption {
+                    domain: Some(domain),
+                    crypto: ncm_api_rs::CryptoType::Eapi,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.code(), Some(200));
+        let raw = server.await.unwrap();
+
+        let ua = parse_http_header(&raw, "user-agent");
+        let cookie = parse_http_header(&raw, "cookie");
+        let (uri, payload) = decrypt_eapi_body(&raw);
+        assert_eq!(uri, "/api/song/enhance/player/url/v1");
+        assert!(ua.contains("NeteaseMusicDesktop/3.1.29.205117"), "ua={ua}");
+        assert!(!ua.contains("iPhone"), "ua={ua}");
+        assert!(cookie.contains(&format!("deviceId={device_id}")));
+        assert!(cookie.contains("NMTID=session-nmtid"));
+        assert_eq!(payload["header"]["os"], "pc");
+        assert_eq!(payload["header"]["appver"], "3.1.29.205117");
+        assert_eq!(payload["header"]["deviceId"], device_id);
+        assert_eq!(payload["header"]["NMTID"], "session-nmtid");
+
+        // 显式以 iphone 身份请求时，UA 与 header.os 同步切换。
+        let (domain, server) = local_api_server(200, serde_json::json!({"code": 200})).await;
+        api.new_client(Some("os=iphone".into()))
+            .request(
+                "/api/song/enhance/player/url/v1",
+                serde_json::json!({"ids": "[1]", "level": "standard"}),
+                ncm_api_rs::RequestOption {
+                    domain: Some(domain),
+                    crypto: ncm_api_rs::CryptoType::Eapi,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let raw = server.await.unwrap();
+        let ua = parse_http_header(&raw, "user-agent");
+        let (_, payload) = decrypt_eapi_body(&raw);
+        assert!(ua.contains("iPhone"), "ua={ua}");
+        assert_eq!(payload["header"]["os"], "iPhone OS");
+        assert_eq!(payload["header"]["deviceId"], device_id);
     });
 }

@@ -4,7 +4,6 @@ use gpui::{prelude::*, *};
 use gpui_kit::base::input::{Input, InputEditorStyle, InputState};
 use gpui_kit::base::{Button, ColorTokens, Theme};
 use gpui_kit::component::checkbox::Checkbox;
-use ncm_api_rs::create_client;
 use qrcode::{QrCode, render::svg};
 
 use super::components::{ChildWindowOptions, TabBar, TabChanged, TabItem, open_child_window};
@@ -165,7 +164,7 @@ impl LoginWindow {
         self.task = None;
         self.qr = None;
         self.message = "正在获取二维码…".into();
-        let client = create_client(None);
+        let client = MusicApi::global(cx).new_client(None);
         // 二维码过期后自动重新获取，无需手动刷新；网络故障时
         // 显示错误并在 3s 后重试，直到登录成功或窗口关闭。
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -274,9 +273,9 @@ impl LoginWindow {
     ) -> Result<(), String> {
         let request = cx
             .update(|_, cx| {
-                MusicApi::global(cx)
-                    .runtime
-                    .spawn(MusicApi::user_profile(create_client(Some(cookie.clone()))))
+                let api = MusicApi::global(cx);
+                api.runtime
+                    .spawn(MusicApi::user_profile(api.new_client(Some(cookie.clone()))))
             })
             .map_err(|_| "登录窗口已关闭")?;
         let profile = request.await.map_err(|_| "账号验证任务失败")??;
@@ -306,7 +305,7 @@ impl LoginWindow {
         self.cooldown = CAPTCHA_COOLDOWN_SECS;
         self.phone_message = "验证码发送中…".into();
         cx.notify();
-        let client = create_client(None);
+        let client = MusicApi::global(cx).new_client(None);
         let request = MusicApi::global(cx).runtime.spawn({
             let client = client.clone();
             let phone = phone.clone();
@@ -372,7 +371,7 @@ impl LoginWindow {
         self.logging_in = true;
         self.phone_message = "正在登录…".into();
         cx.notify();
-        let client = create_client(None);
+        let client = MusicApi::global(cx).new_client(None);
         let request = MusicApi::global(cx)
             .runtime
             .spawn(async move { auth::phone_login(&client, &phone, secret).await });
