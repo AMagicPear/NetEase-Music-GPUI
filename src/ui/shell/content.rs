@@ -57,7 +57,6 @@ pub struct MainContent {
     side_panel: Entity<SidePanel>,
     page_scroll: HashMap<ContentPage, ScrollHandle>,
     pub(super) playlist_backdrop: Backdrop,
-    playing_indicator: PlayingIndicator,
     _sidebar_subscription: Subscription,
     _sidebar_login_subscription: Subscription,
     _user_profile_subscription: Subscription,
@@ -91,7 +90,7 @@ impl MainContent {
         );
         // 吸顶编辑框要按自己的屏幕位置从这份渐变里取色，所以两边共用同一个句柄。
         let playlist_backdrop = Backdrop::default();
-        let playing_indicator = PlayingIndicator::default();
+        let playing_indicator = cx.new(|_| PlayingIndicator::default());
         let playlist_page = cx.new(|cx| {
             PlaylistPage::new(
                 window,
@@ -227,7 +226,6 @@ impl MainContent {
             playback,
             side_panel,
             playlist_backdrop,
-            playing_indicator,
             page_scroll: ContentPage::all()
                 .map(|page| (page, ScrollHandle::default()))
                 .collect(),
@@ -294,9 +292,6 @@ impl MainContent {
     /// 返回历史页面时不再入栈。
     fn show_page(&mut self, page: ContentPage, cx: &mut Context<Self>) {
         let changed = self.active_page != page;
-        if changed {
-            self.playing_indicator.clear();
-        }
         self.active_page = page;
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_active_page(page, cx));
@@ -768,32 +763,5 @@ impl Render for MainContent {
                         },
                     )),
             )
-    }
-}
-
-impl MainContent {
-    /// 播放指示留在外层：它按页面内容区的裁剪框绘制（见 `PlayingIndicator`），
-    /// 画不进滚动条那一条，没有遮挡问题，所以不必跟着悬浮页头搬进页面区。
-    pub(super) fn song_list_overlays(&self, cx: &App) -> Option<Div> {
-        matches!(
-            self.active_page,
-            ContentPage::FavoriteMusic
-                | ContentPage::Playlist(_)
-                | ContentPage::DailySongs
-                | ContentPage::Search
-        )
-        .then(|| {
-            div()
-                .absolute()
-                .left(self.sidebar_width)
-                .right_0()
-                .top(px(HEADER_HEIGHT))
-                .bottom_0()
-                .overflow_hidden()
-                .child(
-                    self.playing_indicator
-                        .overlay(Theme::global(cx).tokens.colors.primary),
-                )
-        })
     }
 }

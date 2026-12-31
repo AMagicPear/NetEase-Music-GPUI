@@ -40,7 +40,7 @@ pub struct DailySongsPage {
     _library_subscription: Subscription,
     playback: Entity<PlaybackController>,
     _playback_subscription: Subscription,
-    playing_indicator: PlayingIndicator,
+    playing_indicator: Entity<PlayingIndicator>,
     columns: Rc<Vec<TableColumn>>,
     song_display: Vec<SongDisplay>,
     hovered_row: Option<u64>,
@@ -51,7 +51,7 @@ impl DailySongsPage {
         store: Entity<DailySongsStore>,
         library: Entity<MusicLibrary>,
         playback: Entity<PlaybackController>,
-        playing_indicator: PlayingIndicator,
+        playing_indicator: Entity<PlayingIndicator>,
         cx: &mut Context<Self>,
     ) -> Self {
         let store_subscription = cx.observe(&store, |this, store, cx| {
@@ -296,7 +296,6 @@ impl DailySongsPage {
 
 impl Render for DailySongsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.playing_indicator.clear();
         let colors = Theme::global(cx).tokens.colors;
         div()
             .w_full()

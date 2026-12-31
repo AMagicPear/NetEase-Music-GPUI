@@ -1,58 +1,42 @@
-use std::{cell::Cell, rc::Rc, time::Instant};
+use std::time::Instant;
 
 use gpui::*;
+use gpui_kit::base::Theme;
 
-#[derive(Clone, Copy)]
-struct Placement {
-    bounds: Bounds<Pixels>,
-    mask: ContentMask<Pixels>,
-}
+const WIDTH: Pixels = px(12.);
+const HEIGHT: Pixels = px(15.);
 
-#[derive(Clone)]
+/// 正在播放的跳动三竖条动画。作为独立缓存视图直接内嵌在歌曲行里：
+/// - 跟随正常绘制顺序，自然落在悬浮页头、滚动条和各种浮层下方；
+/// - `request_animation_frame` 只标记自己为脏，外层缓存页面只需局部重绘这 12×15 区域。
 pub struct PlayingIndicator {
-    placement: Rc<Cell<Option<Placement>>>,
     started_at: Instant,
 }
 
 impl Default for PlayingIndicator {
     fn default() -> Self {
         Self {
-            placement: Rc::new(Cell::new(None)),
             started_at: Instant::now(),
         }
     }
 }
 
 impl PlayingIndicator {
-    pub fn clear(&self) {
-        self.placement.set(None);
+    pub fn element(entity: &Entity<Self>) -> impl IntoElement {
+        entity
+            .clone()
+            .cached(StyleRefinement::default().w(WIDTH).h(HEIGHT))
     }
+}
 
-    pub fn anchor(&self) -> impl IntoElement {
-        let placement = self.placement.clone();
-        canvas(
-            move |bounds, window, _| {
-                placement.set(Some(Placement {
-                    bounds,
-                    mask: window.content_mask(),
-                }));
-            },
-            |_, _, _, _| {},
-        )
-        .w(px(12.))
-        .h(px(15.))
-    }
-
-    pub fn overlay(&self, color: Hsla) -> impl IntoElement {
-        let placement = self.placement.clone();
+impl Render for PlayingIndicator {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let color = Theme::global(cx).tokens.colors.primary;
         let started_at = self.started_at;
         canvas(
             |_, _, _| (),
-            move |_, _, window, cx| {
-                let Some(placement) = placement.get() else {
-                    return;
-                };
-                if !placement.bounds.intersects(&placement.mask.bounds) {
+            move |bounds, _, window, cx| {
+                if !bounds.intersects(&window.content_mask().bounds) {
                     return;
                 }
                 let reduce_motion = cx.reduce_motion();
@@ -61,18 +45,16 @@ impl PlayingIndicator {
                 } else {
                     started_at.elapsed().as_secs_f32() / 2.
                 };
-                window.with_content_mask(Some(placement.mask), |window| {
-                    for bounds in indicator_bars(placement.bounds, progress) {
-                        window.paint_quad(fill(bounds, color));
-                    }
-                });
+                for bar in indicator_bars(bounds, progress) {
+                    window.paint_quad(fill(bar, color));
+                }
                 if !reduce_motion {
                     window.request_animation_frame();
                 }
             },
         )
-        .absolute()
-        .inset_0()
+        .w(WIDTH)
+        .h(HEIGHT)
     }
 }
 

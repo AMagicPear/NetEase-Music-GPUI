@@ -311,6 +311,36 @@ impl PlayerBar {
                     .child(QUEUE_HINT_TEXT),
             )
     }
+
+    fn heart_error_bubble(message: String, colors: ColorTokens, accent: Hsla) -> Div {
+        div()
+            .relative()
+            .h(QUEUE_HINT_BODY_HEIGHT + ARROW_HEIGHT)
+            .flex()
+            .flex_col()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        paint_balloon(window, bounds, colors, bounds.size.width / 2.);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .h(QUEUE_HINT_BODY_HEIGHT)
+                    .max_w(px(280.))
+                    .flex()
+                    .items_center()
+                    .px(QUEUE_HINT_PADDING)
+                    .text_size(px(12.))
+                    .whitespace_nowrap()
+                    .text_color(accent)
+                    .child(div().min_w_0().truncate().child(message)),
+            )
+    }
 }
 
 /// 互动区的三个命中部件，用作 hitbox 和元素 id 的后缀。
@@ -522,11 +552,9 @@ impl Render for PlayerBar {
                                     .ml(px(-70. * expand))
                                     .opacity(1. - expand)
                                     .when(expand < 1., |cover| {
-                                        cover.child(self.mini_vinyl.read(cx).placeholder(
-                                            60.,
-                                            1. - expand,
-                                            None,
-                                        ))
+                                        cover.child(
+                                            self.mini_vinyl.read(cx).placeholder(60., 1. - expand),
+                                        )
                                     }),
                             )
                             .child(
@@ -601,7 +629,7 @@ impl Render for PlayerBar {
                                             },
                                             IconSize::Large.pixels(),
                                             if heart_error.is_some() {
-                                                colors.primary
+                                                theme_colors.primary
                                             } else {
                                                 colors.muted_foreground
                                             },
@@ -621,19 +649,28 @@ impl Render for PlayerBar {
                                             }),
                                         ),
                                     )
-                                    // 失败原因浮在按钮上方，不挤动播放控件。
+                                    // 失败原因浮在按钮正上方，复用气泡并高于进度条。
                                     .when_some(heart_error.clone(), |button, message| {
                                         button.child(
-                                            div()
-                                                .absolute()
-                                                .bottom_full()
-                                                .mb(px(8.))
-                                                .left(px(-70.))
-                                                .w(px(180.))
-                                                .text_center()
-                                                .text_size(px(12.))
-                                                .text_color(colors.primary)
-                                                .child(message),
+                                            deferred(
+                                                div()
+                                                    .absolute()
+                                                    .left(relative(0.5))
+                                                    .bottom_full()
+                                                    .mb(QUEUE_HINT_GAP)
+                                                    .size(px(0.))
+                                                    .child(
+                                                        anchored()
+                                                            .anchor(Anchor::BottomCenter)
+                                                            .snap_to_window_with_margin(px(8.))
+                                                            .child(Self::heart_error_bubble(
+                                                                message,
+                                                                colors,
+                                                                theme_colors.primary,
+                                                            )),
+                                                    ),
+                                            )
+                                            .with_priority(LAYER_QUEUE_HINT),
                                         )
                                     }),
                             )

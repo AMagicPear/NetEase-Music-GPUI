@@ -55,7 +55,6 @@ use text::match_highlight;
 pub(super) use text::{keyword_ranges, match_highlights, text_with_matches};
 pub use toast::{Toast, ToastHandle};
 pub(in crate::ui) use vinyl::{RotationClock, Vinyl};
-pub use vinyl_stage::{Tonearm, vinyl_stage};
 pub use virtual_table::{
     CELL_PADDING, COLUMN_GAP, HEADER_HEIGHT, PAGE_SIDE_PADDING, ROW_HEIGHT, TableColumn,
     VirtualTable,
@@ -72,6 +71,8 @@ pub(super) const LAYER_VOLUME_BALLOON: usize = gpui_kit::base::POPUP_PRIORITY + 
 // 「已添加至播放列表」提示浮在播放列表按钮上方，会探出播放栏上沿压到进度条，
 // 所以排在进度条之后；它和音量气泡、弹层都不重叠，用不着抢 `POPUP_PRIORITY`。
 pub(super) const LAYER_QUEUE_HINT: usize = 3;
+// 全局提示压在所有弹层、侧面板和气泡之上。
+pub(super) const LAYER_TOAST: usize = LAYER_VOLUME_BALLOON + 1;
 
 /// 暗背景图标只稍微提亮，浅背景仍使用主题前景色。
 pub(super) fn icon_hover_color(mut base: Hsla, colors: ColorTokens) -> Hsla {

@@ -82,7 +82,7 @@ pub struct PlaylistPage {
     pub(super) hovered_row: Option<u64>,
     pub(super) table_header_hidden: Rc<Cell<bool>>,
     measured_size: Rc<Cell<Option<Size<Pixels>>>>,
-    pub(super) playing_indicator: PlayingIndicator,
+    pub(super) playing_indicator: Entity<PlayingIndicator>,
 }
 
 impl EventEmitter<PlaylistCommentsTab> for PlaylistPage {}
@@ -94,7 +94,7 @@ impl PlaylistPage {
         library: Entity<MusicLibrary>,
         playback: Entity<PlaybackController>,
         backdrop: Backdrop,
-        playing_indicator: PlayingIndicator,
+        playing_indicator: Entity<PlayingIndicator>,
         cx: &mut Context<Self>,
     ) -> Self {
         let detail = cx.new(|_| PlaylistDetail::default());
@@ -375,7 +375,6 @@ impl PlaylistPage {
 
 impl Render for PlaylistPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.playing_indicator.clear();
         self.table_header_hidden.set(false);
         if self.comments_active(cx) {
             return self.comments.render();

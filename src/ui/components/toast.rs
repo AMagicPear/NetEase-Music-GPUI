@@ -8,9 +8,11 @@ use std::time::Duration;
 
 use gpui::{
     App, Context, Entity, Hsla, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Window, div, px, rgb,
+    Window, deferred, div, px, rgb,
 };
 use gpui_kit::base::{Presence, Theme, Transition};
+
+use super::LAYER_TOAST;
 
 /// 胶囊高度。官方是 44px，一行字撑不满，就靠这个高度把它做成一个「块」。
 const TOAST_HEIGHT: f32 = 44.;
@@ -99,31 +101,34 @@ impl Render for Toast {
         // 消失时原路退回——同一个式子正着反着都能用。
         let travel = TOAST_TRAVEL * (1. - presence.progress);
         let width = f32::from(window.viewport_size().width);
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .relative()
-                    .top(px(-travel))
-                    .max_w(px((width - 40.).max(TOAST_HEIGHT)))
-                    .min_h(px(TOAST_HEIGHT))
-                    .px(px(TOAST_PADDING))
-                    .py(px(12.))
-                    .rounded(px(TOAST_HEIGHT / 2.))
-                    .bg(toast_background())
-                    .text_color(colors.primary_foreground)
-                    .text_size(px(14.))
-                    .text_center()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .opacity(presence.progress)
-                    .child(div().min_w_0().child(message)),
-            )
-            .into_any_element()
+        deferred(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .relative()
+                        .top(px(-travel))
+                        .max_w(px((width - 40.).max(TOAST_HEIGHT)))
+                        .min_h(px(TOAST_HEIGHT))
+                        .px(px(TOAST_PADDING))
+                        .py(px(12.))
+                        .rounded(px(TOAST_HEIGHT / 2.))
+                        .bg(toast_background())
+                        .text_color(colors.primary_foreground)
+                        .text_size(px(14.))
+                        .text_center()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .opacity(presence.progress)
+                        .child(div().min_w_0().child(message)),
+                ),
+        )
+        .with_priority(LAYER_TOAST)
+        .into_any_element()
     }
 }

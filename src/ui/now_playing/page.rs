@@ -12,7 +12,7 @@ use crate::playback::{PlaybackController, PlaybackEvent};
 use crate::state::library::MusicLibrary;
 use crate::ui::assets::track_cover_url;
 use crate::ui::comments::{CommentResource, CommentsView, ListMode, open_comment_window};
-use crate::ui::components::{PLAYER_BAR_HEIGHT, Tonearm, Vinyl, format_duration, window_drag_area};
+use crate::ui::components::{PLAYER_BAR_HEIGHT, Vinyl, format_duration, window_drag_area};
 use crate::ui::cover_color::{
     Backdrop, CoverColor, CoverGradient, dark_colors, dark_gradient, gradient_layer,
 };
@@ -59,7 +59,6 @@ pub(in crate::ui) struct NowPlayingPage {
     cover_color: CoverColor,
     backdrop: Backdrop,
     song_id: Option<u64>,
-    tonearm: Tonearm,
     tab: SongTab,
     page_height: Option<f32>,
 }
@@ -96,7 +95,9 @@ impl NowPlayingPage {
         // 句柄共享同一份，迷你碟切到大碟时相位才连续。
         let backdrop = now_playing.read(cx).backdrop();
         let clock = now_playing.read(cx).rotation_clock();
-        let vinyl = cx.new(|cx| Vinyl::new(playback.clone(), clock.clone(), "images/disc.png", cx));
+        let vinyl = cx.new(|cx| {
+            Vinyl::new(playback.clone(), clock.clone(), "images/disc.png", cx).with_tonearm()
+        });
         let summary_vinyl =
             cx.new(|cx| Vinyl::new(playback.clone(), clock, "images/miniVinyl.png", cx));
         let scroll = ScrollHandle::default();
@@ -168,7 +169,6 @@ impl NowPlayingPage {
             cover_color: CoverColor::default(),
             backdrop,
             song_id: None,
-            tonearm: Tonearm::default(),
             tab: SongTab::default(),
             page_height: None,
         }
@@ -196,13 +196,6 @@ impl NowPlayingPage {
     /// 这一页是否展开。只读单一状态源，页面自己不再存副本。
     pub(in crate::ui) fn is_expanded(&self, cx: &App) -> bool {
         self.now_playing.read(cx).is_expanded()
-    }
-
-    pub(in crate::ui) fn vinyl_overlays(&self, cx: &App) -> [AnyElement; 2] {
-        [
-            self.vinyl.read(cx).overlay(),
-            self.summary_vinyl.read(cx).overlay(),
-        ]
     }
 
     /// 展开时的副作用：回到歌词页起点并同步当前歌曲。
@@ -655,29 +648,24 @@ impl Render for NowPlayingPage {
             // 评论列表这一帧听谁的，见 `ListMode`。
             view.configure(frame.list_mode, cx)
         });
-        self.vinyl.read(cx).clear();
-        self.summary_vinyl.read(cx).clear();
         if !expanded && frame.reveal <= 0. {
-            self.tonearm = Tonearm::default();
+            self.vinyl.read(cx).reset_tonearm();
             return div().into_any_element();
         }
-        let arm_angle = {
-            let playback = self.playback.read(cx).snapshot();
-            self.tonearm
-                .angle(playback.is_playing, playback.revision, window, cx)
-        };
         let vinyl = (frame.reveal > 0. && frame.summary_top > 0.).then(|| {
-            self.vinyl
-                .read(cx)
-                .placeholder(frame.side, 1., Some(arm_angle))
+            div()
+                .size(px(frame.side))
+                .flex_none()
                 .debug_selector(|| "album-vinyl-image".into())
+                .child(Vinyl::element(&self.vinyl, frame.side))
         });
-        let summary_vinyl = if frame.summary_top < frame.page_height {
-            self.summary_vinyl.read(cx).placeholder(45., 1., None)
-        } else {
-            div().size(px(45.)).flex_none()
-        }
-        .debug_selector(|| "album-summary-vinyl".into());
+        let summary_vinyl = div()
+            .size(px(45.))
+            .flex_none()
+            .debug_selector(|| "album-summary-vinyl".into())
+            .when(frame.summary_top < frame.page_height, |slot| {
+                slot.child(Vinyl::element(&self.summary_vinyl, 45.))
+            });
         let tab_content = self.render_tab(&frame);
         let song_info = self.render_song_info(&frame, tab_content, cx);
         let comments = div()

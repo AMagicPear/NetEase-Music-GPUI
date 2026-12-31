@@ -5,7 +5,7 @@
 //! 底色、圆角、投影三处完全一致，改样式只改这里。
 
 use gpui::{
-    Bounds, BoxShadow, Corners, Path, PathBuilder, Pixels, Result, Size, Window, point, px,
+    Bounds, BoxShadow, Corners, Path, PathBuilder, Pixels, Result, Size, Window, black, point, px,
 };
 use gpui_kit::base::ColorTokens;
 
@@ -76,10 +76,12 @@ pub(super) fn paint_balloon(
             height: bounds.size.height - ARROW_HEIGHT,
         },
     );
+    // 深色底上同样用墨色阴影，避免出现白色光晕（与 SurfacePopover 一致）。
+    let shadow_alpha = if colors.surface.l < 0.5 { 0.28 } else { 0.1 };
     window.paint_drop_shadows(
         rect,
         Corners::all(BALLOON_RADIUS),
-        &[BoxShadow::new(px(0.), px(2.), colors.foreground.alpha(0.1)).blur_radius(px(6.))],
+        &[BoxShadow::new(px(0.), px(2.), black().alpha(shadow_alpha)).blur_radius(px(6.))],
     );
     let Ok(path) = balloon_path(bounds, arrow_tip) else {
         return;

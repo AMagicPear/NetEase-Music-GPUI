@@ -89,7 +89,7 @@ pub struct SearchPage {
     table_scroll: ScrollHandle,
     /// hover 中的行，用 id 标记，不随列表刷新错位。
     hovered_row: Option<u64>,
-    playing_indicator: PlayingIndicator,
+    playing_indicator: Entity<PlayingIndicator>,
 }
 
 /// 歌单的列定义，与官方客户端一致。
@@ -115,7 +115,7 @@ impl SearchPage {
         library: Entity<MusicLibrary>,
         playback: Entity<PlaybackController>,
         results: Entity<SearchResults>,
-        playing_indicator: PlayingIndicator,
+        playing_indicator: Entity<PlayingIndicator>,
         cx: &mut Context<Self>,
     ) -> Self {
         let tabs = cx.new(|_| {
@@ -578,7 +578,6 @@ impl SearchPage {
 
 impl Render for SearchPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.playing_indicator.clear();
         let colors = Theme::global(cx).tokens.colors;
         let tab = self.tabs.read(cx).selected_index();
         let kind = SEARCH_TABS[tab].0;

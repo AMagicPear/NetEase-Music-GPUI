@@ -263,7 +263,7 @@ pub struct SongRowProps<'a> {
     pub display: &'a SongDisplay,
     pub hovered: bool,
     pub keyword: &'a str,
-    pub playing_indicator: &'a PlayingIndicator,
+    pub playing_indicator: &'a Entity<PlayingIndicator>,
     pub playback: &'a Entity<PlaybackController>,
     pub library: &'a Entity<MusicLibrary>,
 }
@@ -360,7 +360,7 @@ pub fn song_row_cells<V: 'static>(
             .into_any_element()
     } else if is_current_song && is_playing {
         index_cell
-            .child(playing_indicator.anchor())
+            .child(PlayingIndicator::element(playing_indicator))
             .into_any_element()
     } else {
         index_cell

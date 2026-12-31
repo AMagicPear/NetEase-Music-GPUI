@@ -262,8 +262,6 @@ impl Render for MainWindow {
                                 .flex_shrink(0.),
                         ),
                     )
-                    // 保留歌单 overlay 在专辑页滑入层下方，避免打断悬浮标题的退场动画。
-                    .children(self.main_content.read(cx).song_list_overlays(cx))
                     .child(
                         self.now_playing_page
                             .clone()
@@ -279,7 +277,6 @@ impl Render for MainWindow {
                 ),
             )
             .child(self.player_bar.read(cx).vinyl_overlay(cx))
-            .children(self.now_playing_page.read(cx).vinyl_overlays(cx))
             // 提示条排在最后：它是全窗口最上层的那一层。
             .child(self.toast.clone());
         super::components::window_frame(content)
