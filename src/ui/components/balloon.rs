@@ -21,7 +21,7 @@ pub(super) const ARROW_HEIGHT: Pixels = px(6.);
 /// 不像两个形状拼接那样在小数 DPI 下露出接缝。
 ///
 /// `arrow_tip` 是三角尖端相对气泡左边沿的偏移：居中就是宽度的一半。
-pub(super) fn balloon_path(bounds: Bounds<Pixels>, arrow_tip: Pixels) -> Result<Path<Pixels>> {
+pub(super) fn balloon_path(bounds: Bounds<Pixels>, arrow_tip: Pixels) -> Result<Path> {
     let mut path = PathBuilder::fill();
     let left = bounds.origin.x;
     let top = bounds.origin.y;

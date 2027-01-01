@@ -1,5 +1,6 @@
 mod comment;
 mod heart;
+mod http_client;
 mod message;
 mod playlist;
 mod recommend;
@@ -29,7 +30,7 @@ pub struct MusicApi {
     /// 本机持久化的设备标识，供主客户端与登录等临时客户端复用，避免每次重启变新设备。
     device_id: Option<String>,
     pub session_generation: u64,
-    http: Arc<reqwest_client::ReqwestClient>,
+    http: Arc<http_client::DirectHttpClient>,
     audio_http: reqwest::Client,
 }
 
@@ -54,7 +55,7 @@ impl MusicApi {
         self.cookie = cookie;
     }
 
-    pub fn http_client(&self) -> Arc<reqwest_client::ReqwestClient> {
+    pub fn http_client(&self) -> Arc<http_client::DirectHttpClient> {
         self.http.clone()
     }
 
@@ -104,22 +105,9 @@ impl MusicApi {
             .connect_timeout(Duration::from_secs(10))
             .read_timeout(Duration::from_secs(20))
             .build()?;
-        let http = {
-            // GPUI 适配器使用 gpui-pre-reqwest 分支，单独复用图片客户端与 Tokio 运行时。
-            // 图片和音频的 HTTP 客户端都不向资源服务器发送账号 COOKIE。
-            let _runtime = runtime.enter();
-            let image_http = gpui_reqwest::Client::builder()
-                .no_proxy()
-                .use_rustls_tls()
-                .connect_timeout(Duration::from_secs(10))
-                .tcp_keepalive(Duration::from_secs(30))
-                .pool_idle_timeout(Duration::from_secs(30))
-                .http2_keep_alive_interval(Duration::from_secs(15))
-                .http2_keep_alive_timeout(Duration::from_secs(10))
-                .http2_keep_alive_while_idle(true)
-                .build()?;
-            Arc::new(reqwest_client::ReqwestClient::from(image_http))
-        };
+        let http = Arc::new(http_client::DirectHttpClient::new(
+            runtime.handle().clone(),
+        )?);
         Ok(Self {
             client: Self::build_client(cookie.clone(), device_id.as_deref()),
             cookie,

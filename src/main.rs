@@ -64,8 +64,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         theme::init(cx);
         let bounds = Bounds::centered(None, main_window_size(cx), cx);
         // Dock 菜单在窗口构建后单独安装，需要拿到播放与音乐库 Entity。
-        let mut desktop_handles = None;
-        let (window, view) = gpui_kit::open_window(
+        let desktop_handles = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let open_task = gpui_kit::open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 app_owns_titlebar_drag: true,
@@ -78,75 +78,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ..Default::default()
             },
             cx,
-            |window, cx| {
-                // 导航总线：全局唯一实体。所有页面 / 组件往这发导航意图，
-                // MainWindow 订阅一次接管，不再按来源各挂一条订阅。
-                let nav_bus = cx.new(|_| NavigationBus);
-                cx.set_global(NavigationBusHandle(nav_bus));
-                // 全局提示条：同样只有一个实体，谁都能弹一句话，窗口层负责画。
-                let toast = cx.new(|_| Toast::new());
-                cx.set_global(ToastHandle(toast));
-                desktop::configure_window(window, cx);
-                let playback =
-                    cx.new(|cx| PlaybackController::new(window, persistence.clone(), cx));
-                let user_profile =
-                    cx.new(|cx| AccountState::new(persistence.clone(), has_session, cx));
-                let library = cx.new(|cx| MusicLibrary::new(user_profile.clone(), cx));
-                // 全局侧面板：播放栏（播放队列页）与页头（消息页）共用同一个开合外壳。
-                let side_panel = cx.new(|cx| {
-                    SidePanel::new(
-                        playback.clone(),
-                        library.clone(),
-                        user_profile.clone(),
-                        window,
-                        cx,
-                    )
-                });
-                desktop_handles = Some((playback.clone(), library.clone()));
-                let main_content = cx.new(|cx| {
-                    MainContent::new(
-                        window,
-                        user_profile,
-                        library.clone(),
-                        playback.clone(),
-                        side_panel.clone(),
-                        cx,
-                    )
-                });
-                let now_playing = cx.new(|_| NowPlaying::new());
-                // 互动计数是独立 store：自己跟着播放状态加载，播放栏只读。
-                let song_counts = cx.new(|cx| SongCounts::new(playback.clone(), cx));
-                let player_bar = cx.new(|cx| {
-                    PlayerBar::new(
-                        playback.clone(),
-                        library.clone(),
-                        song_counts,
-                        now_playing.clone(),
-                        side_panel,
-                        window,
-                        cx,
-                    )
-                });
-                let main_window = cx.new(|cx| {
-                    MainWindow::new(
-                        window,
-                        main_content,
-                        player_bar,
-                        now_playing,
-                        playback,
-                        library,
-                        cx,
-                    )
-                });
-                // 原生菜单仍沿焦点路径派发 Action，启动即设置根焦点。
-                cx.update_entity(&main_window, |view, cx| view.focus_root(window, cx));
-                main_window
+            {
+                let desktop_handles = desktop_handles.clone();
+                let persistence = persistence.clone();
+                move |window, cx| {
+                    // 导航总线：全局唯一实体。所有页面 / 组件往这发导航意图，
+                    // MainWindow 订阅一次接管，不再按来源各挂一条订阅。
+                    let nav_bus = cx.new(|_| NavigationBus);
+                    cx.set_global(NavigationBusHandle(nav_bus));
+                    // 全局提示条：同样只有一个实体，谁都能弹一句话，窗口层负责画。
+                    let toast = cx.new(|_| Toast::new());
+                    cx.set_global(ToastHandle(toast));
+                    desktop::configure_window(window, cx);
+                    let playback =
+                        cx.new(|cx| PlaybackController::new(window, persistence.clone(), cx));
+                    let user_profile =
+                        cx.new(|cx| AccountState::new(persistence.clone(), has_session, cx));
+                    let library = cx.new(|cx| MusicLibrary::new(user_profile.clone(), cx));
+                    // 全局侧面板：播放栏（播放队列页）与页头（消息页）共用同一个开合外壳。
+                    let side_panel = cx.new(|cx| {
+                        SidePanel::new(
+                            playback.clone(),
+                            library.clone(),
+                            user_profile.clone(),
+                            window,
+                            cx,
+                        )
+                    });
+                    *desktop_handles.borrow_mut() = Some((playback.clone(), library.clone()));
+                    let main_content = cx.new(|cx| {
+                        MainContent::new(
+                            window,
+                            user_profile,
+                            library.clone(),
+                            playback.clone(),
+                            side_panel.clone(),
+                            cx,
+                        )
+                    });
+                    let now_playing = cx.new(|_| NowPlaying::new());
+                    // 互动计数是独立 store：自己跟着播放状态加载，播放栏只读。
+                    let song_counts = cx.new(|cx| SongCounts::new(playback.clone(), cx));
+                    let player_bar = cx.new(|cx| {
+                        PlayerBar::new(
+                            playback.clone(),
+                            library.clone(),
+                            song_counts,
+                            now_playing.clone(),
+                            side_panel,
+                            window,
+                            cx,
+                        )
+                    });
+                    let main_window = cx.new(|cx| {
+                        MainWindow::new(
+                            window,
+                            main_content,
+                            player_bar,
+                            now_playing,
+                            playback,
+                            library,
+                            cx,
+                        )
+                    });
+                    // 原生菜单仍沿焦点路径派发 Action，启动即设置根焦点。
+                    cx.update_entity(&main_window, |view, cx| view.focus_root(window, cx));
+                    main_window
+                }
             },
-        )
-        .unwrap();
-        let (playback, library) = desktop_handles.expect("open_window 会运行构建闭包");
-        desktop::init(window, view, playback, library, cx);
+        );
         cx.spawn(async move |cx| {
+            let (window, view) = open_task.await.expect("主窗口创建失败");
+            let (playback, library) = desktop_handles
+                .borrow_mut()
+                .take()
+                .expect("open_window 会运行构建闭包");
+            cx.update(|cx| desktop::init(window, view, playback, library, cx));
             while let Some(urls) = open_url_rx.recv().await {
                 cx.update(|cx| desktop::handle_open_urls(urls, cx));
             }

@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use gpui::{
     App, Bounds, Element, ElementId, GlobalElementId, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, LayoutId, Pixels, SharedString, StyledText, Window, fill, point,
+    LayoutId, Pixels, SharedString, StyledText, Window, fill, point,
 };
 
 use gpui_kit::base::{
@@ -91,14 +91,6 @@ impl SelectableText {
             }
             y += line.size(line_height).height;
         }
-    }
-}
-
-impl IntoElement for SelectableText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

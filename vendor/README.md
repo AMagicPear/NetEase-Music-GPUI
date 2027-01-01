@@ -1,102 +1,75 @@
-# GPUI 本地补丁
+# 本地依赖（Git Submodule）
 
-以下为 GPUI 补丁的准备及维护说明。
+本目录管理两个通过 Git submodule 引入的 fork 仓库，不直接提交第三方源码，也不再使用本地补丁目录或准备脚本：
 
-这里只跟踪 `patches/` 下的补丁，不提交完整依赖源码。
-补丁从 `gpui-pre 0.3.8` 移植到当前使用的 **gpui-fast 0.1.15**。
+- `vendor/gpui`：[AMagicPear/gpui](https://github.com/AMagicPear/gpui) 的 `netease-music` 分支，基于官方 [zed-industries/gpui](https://github.com/zed-industries/gpui) 发布标签 `v0.3.0`（`531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`）。
+- `vendor/ncm-api-rs`：[AMagicPear/ncm-api-rs](https://github.com/AMagicPear/ncm-api-rs) 的 `fix/captcha-login-and-deps` 分支（见根目录 `Cargo.toml` 注释）。
 
-- `gpui-image-transform-0.1.15.patch`：图片 GPU 旋转，同步 fast 图层的矩阵、边界、位移和缓存指纹。
-- `gpui-windows-image-transform-0.1.15.patch`：为 DirectX 同步图片结构、GPU 旋转、局部圆角裁剪及图集采样边界。
-- `gpui-backdrop-blur-0.1.15.patch`：圆角矩形背景模糊（毛玻璃），适配 `objc2-metal` 与 fast 绘制路径。
-- `gpui-windows-backdrop-blur-0.1.15.patch`：DirectX 忽略仅由 Metal 实现的背景模糊批次。
-- `gpui-svg-app-fonts-0.1.15.patch`：SVG 文本加载 `assets/font/` 中的应用字体，用于推荐页日历等图案。
-  上游只加载固定的 `fonts/ibm-plex-sans/` 和 `fonts/lilex/`，因此仍需该补丁。
-  项目的 `AssetSource::list("font")` 返回文件名，加载时补回 `font/` 前缀。
-- `gpui-text-whitespace-0.1.15.patch`：区分空白折叠与保留换行，维护原文索引，覆盖 fast 文本测量、截断和测量缓存复用。
+之所以固定在 `v0.3.0` 而不是跟踪上游 `main`，是因为 `gpui-kit 1.2.0` 精确锁定了 `gpui = "=0.3.0"`，而上游 `main` 的 `0.4-dev` 变更会破坏 `gpui-base 1.2.0` 的编译兼容性。
 
-首次构建或补丁更新后，在项目根目录运行：
+## 初始化与更新
+
+首次克隆仓库时使用：
 
 ```bash
-python3 scripts/prepare_gpui.py
-cargo run --locked
+git clone --recursive <repo-url>
 ```
 
-准备脚本从 crates.io 下载固定版本的 `gpui-fast`、`gpui-fast-apple`、`gpui-fast-windows`、`gpui-fast-wgpu`，
-校验 SHA-256，并按文件名顺序使用 `git apply` 应用 `patches/` 下的全部补丁。
-生成的四个源码目录已加入 `.gitignore`；
-根目录 Cargo 的 `[patch.crates-io]` 使用这些本地包，使直接和间接依赖共用相同版本。
-原始发布包中的 Apache-2.0 许可证随源码保留。
+已克隆的仓库中拉取或同步子模块：
 
-对应的 Cargo 路径覆盖：
-
-```toml
-[patch.crates-io]
-gpui-fast = { path = "vendor/gpui-fast" }
-gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
-gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
-gpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }
+```bash
+git submodule update --init --recursive
 ```
 
-脚本可重复运行；版本与补丁未变时直接跳过。需要修改补丁时，应编辑 patch，
-不要只修改生成的源码，因为下一次准备会替换这些目录。
+上游发布与 `gpui-kit` 匹配的新版本后，可在 `vendor/gpui` 内 rebase 四个本地提交：
 
-GPU 旋转接口：
+```bash
+git -C vendor/gpui fetch upstream
+git -C vendor/gpui rebase upstream/<tag>
+```
+
+如果上游已原生提供某项能力，在 rebase 时直接丢弃对应提交即可；完成后在根目录更新 `Cargo.toml` / `Cargo.lock` 并重新验证。
+
+## `vendor/gpui` 上的 4 个提交
+
+按时间顺序叠在 `v0.3.0`（`531fd5df2f`）之上：
+
+1. `feat(img): add GPU image transformation support on PolychromeSprite`（`52b6fa9`）
+   为 `PolychromeSprite` 增加末尾的 `TransformationMatrix`（总大小 `120` 字节，`30 * 4`），同步 Scene 包围盒、Metal / D3D11 / WGPU / WebGL shader 与记录步长。
+   由于 `v0.3.0` 上游未对多色精灵做 `tile_texel_centers` 裁剪，此提交在各平台片元着色器中显式将 `tile_position` 限制在 `(origin + 0.5) / atlas_size` 到 `(origin + size - 0.5) / atlas_size` 之间，防止旋转缩放时混入相邻图块颜色。
+2. `feat(renderer): add Metal GPU backdrop blur primitive`（`7ffdb7b`）
+   新增 `window.paint_backdrop_blur(bounds, corner_radius, blur_radius)`。Metal 后端每帧将 drawable 拷贝到带 mip 链的纹理，按采样间距选取 mip 级别并使用 `mip_filter::linear` 做 17×17 高斯采样。
+   `v0.3.0` 默认使用 `Depth32Float` `Memoryless` 深度缓冲和不透明矩形预绘制（opaque-quad depth prepass）；当 `scene.backdrop_blurs` 非空时，此提交跳过该 prepass 并在恢复编码器时清零深度，保证背景模糊能读取到已绘制的完整画面且层叠顺序正确。D3D11 / WGPU 后端目前忽略该批次。
+3. `feat(svg): load application fonts from font/ in SVG renderer`（`dae43dc`）
+   SVG 文本渲染从应用资源的 `font/` 目录加载字体（用于推荐页日历等图案）。`v0.3.0` 仍使用 `SYSTEM_FONT_DB`，因此保留该提交；升级到引入 `SvgFonts` 的 `v0.4.0+` 后可移除。
+4. `feat(text): add CSS-like whitespace collapsing and PreWrap mode`（`ddc16ec`）
+   新增基础空白处理（`normal`/`nowrap` 折叠连续空白并丢弃首尾空白，`PreWrap` / `.whitespace_pre_wrap()` 保留空格、制表符和换行并支持软换行），通过稀疏偏移映射和截断范围记录维持原文 UTF-8 字节索引。
+
+根目录 `Cargo.toml` 的 `[patch.crates-io]` 将 `v0.3.0` 下的 18 个 GPUI crate（`gpui`、`gpui-macros`、`gpui_platform*`、`gpui_renderer_d3d11`、`gpui_renderer_wgpu`、`gpui_scheduler`、`gpui_shared_string`、`gpui_util`、`gpui_http_client`、`gpui_refineable`、`gpui_derive_refineable`、`gpui_sum_tree`）统一指向 `vendor/gpui/crates/...`，确保直接与间接依赖共用同一份源码。
+
+## 各能力说明与验证
+
+### GPU 图片变换
 
 ```rust
 img(url).with_transformation(Transformation::rotate(radians(angle)))
 ```
 
-图片仍复用 GPUI 原有解码和纹理缓存，每帧只改变矩阵。布局和 hitbox 不变，
-圆角在图片局部坐标中计算，祖先裁剪仍使用窗口坐标。
-图片的线性采样限制在自身图集区域的像素中心范围内，避免旋转时混入相邻图片的颜色。
-补丁同步调整了 Scene 包围盒、Metal/HLSL/WGSL 绘制路径和 WebGL 的记录步长。
-Metal 构建脚本从同级 `gpui-fast` 生成共享结构，避免 Rust 与 shader 布局不一致；
-准备脚本移除 Apple 发布包内的 `src/fast/release_gpui` 副本。
-DirectX 的 HLSL 结构手动维护，`PolychromeSprite` 必须与 Rust 一样包含末尾的
-`TransformationMatrix`（总共 120 字节）。顶点位置和祖先裁剪使用变换后的窗口坐标，
-圆角使用插值的变换前坐标，避免唱片旋转时圆形遮罩错位；线性采样限制在当前图块内，
-防止封面边缘混入相邻图块。新增字段时要同步检查所有平台的 shader。
+复用 GPUI 原有解码与纹理缓存，每帧只更新矩阵；布局和 hitbox 不变，圆角在局部坐标计算，祖先裁剪使用窗口坐标。新增字段时必须同步检查 Metal、D3D11、WGPU 和 WebGL shader。
 
-升级补丁后先运行 `cargo check --locked --all-targets`，再手动启动应用，检查旋转方向、圆形裁剪和背景衔接。GPU 绘制效果需要在对应平台实际查看。
+### 背景模糊
 
-背景模糊接口：
 ```rust
 window.paint_backdrop_blur(bounds, px(12.), px(20.).into());
 ```
 
-它把当前帧已经画好的内容拷到一张纹理，做 17×17 高斯采样后连同圆角遮罩画回原位置，
-因此只影响之后绘制的元素（按钮、卡片自身的底色照常叠在上面）。
-Metal 后端每帧把 drawable 拷进一张带 mip 链的纹理：
+把当前帧已绘制的内容拷到纹理，做 17×17 高斯采样后按圆角遮罩画回原位置，只影响其后绘制的元素。采样器必须使用 `mip_filter::linear`，否则片元中的 `level()` 会被忽略、模糊退化为栅格。
 
-- 采样点间距随半径增长（`radius / 4`）。一直读 level 0 时每个采样点只覆盖一个纹素，
-  间距超过一个纹素后就会把背景的高频内容混叠成可见的万格栅格。
-- 因此按 `log2(间距)` 选 mip 级别，让每个采样点平均一個和间距同样宽的格子。
-- 采样器必须写 `mip_filter::linear`：`mip_filter::none` 会让采样器停留在“非 mipmap”
-  状态，片元里的 `level()` 会被忽略、永远返回 level 0，模糊就退回栅格。
-- 需要 `layer.set_framebuffer_only(false)` 才能读取 drawable，这是该接口开启的。
+### 文本空白规则
 
-WGPU 后端目前忽略该批次（Windows/Linux 上不绘制模糊）；需要在其他平台使用时照样补一个实现。
+- `normal`（默认）与 `nowrap`：连续空格、制表符、换行折成一个空格，首尾空白丢弃。
+- `pre-wrap`（`.whitespace_pre_wrap()`）：保留空格、制表符和换行，超长仍折行。
+- CRLF / CR / 换页符统一为 LF；不折叠 NBSP、全角空格等其他 Unicode 空白。
+- `TextLayout::len()`、位置查询和命中查询始终使用原文 UTF-8 字节索引；`text()` / `wrapped_text()` 返回排版后的显示文本，长度不保证等于原文。
 
-文本空白规则：
-
-上游 GPUI 排版时无条件按 `\n` 切物理行，`white-space: nowrap` 只关掉「按宽度软换行」，
-所以正文里的换行会另起一行，把固定行高的行撑开。这个补丁提供类似 CSS 的基础空白模式：
-
-- `normal`（默认）与 `nowrap`：连续的空格、制表符、换行折成一个空格，首尾空白丢弃。
-  换行不再另起一行，只有宽度不够时才折行。
-- `pre-wrap`（新增 `.whitespace_pre_wrap()`）：保留空格、制表符和换行，超长仍折行。
-  CRLF、CR 和换页符统一为 LF；不折叠 NBSP、全角空格等其他 Unicode 空白。
-  需要「作者手写的分段」时用它，例如评论正文。
-
-只为空白被替换的区间记录偏移映射，普通文字按偏移差换算，不建立逐字节双表。
-截断单独记录被省略号替换的范围，支持头部、尾部、中间截断和多行省略。
-`TextLayout::len()`、位置查询和命中查询始终使用原文 UTF-8 字节索引；
-截掉的内部索引没有绘制位置，省略号不作为原文链接命中。
-`text()` / `wrapped_text()` 返回排版后的显示文本，不保证长度等于原文。
-
-这不是完整的 CSS 排版引擎：转换以单个文本元素为边界，软换行仍使用 GPUI 的规则，
-不实现跨元素空白合并、语言相关的换行转换和 CSS 行边缘空格消除。
-评论正文使用本地 `SelectableText`，复用 gpui-base 的拖选和复制状态，逐行按实际文字宽度绘制高亮。
-
-升级 GPUI 时，更新准备脚本中的版本与发布包 SHA-256，并重新生成、验证 patch。
-如果上游提供同等接口，可删除补丁、准备脚本和 Cargo 中的路径覆盖。
+修改 `vendor/gpui` 后，先运行对应单测与根目录 `cargo check --locked --all-targets`，再手动启动应用检查旋转方向、圆形裁剪、毛玻璃层次与文本换行/拖选效果。

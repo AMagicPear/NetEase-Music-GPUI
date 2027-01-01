@@ -154,7 +154,10 @@ def main():
     if sys.platform not in ("darwin", "win32", "linux"):
         raise SystemExit("Run this script on macOS, Windows or Linux to build for that platform")
     root = Path(__file__).resolve().parents[1]
-    subprocess.run([sys.executable, str(root / "scripts/prepare_gpui.py")], cwd=root, check=True)
+    if not (root / "vendor/gpui/Cargo.toml").is_file():
+        raise SystemExit(
+            "Missing vendor/gpui submodule; run `git submodule update --init --recursive` first."
+        )
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=root
     ))

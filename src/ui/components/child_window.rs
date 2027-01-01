@@ -46,6 +46,10 @@ pub(in crate::ui) fn open_child_window<V: Render>(
         desktop::set_child_window(slot, None, cx);
     }
 
+    if desktop::is_child_window_opening(slot, cx) {
+        return;
+    }
+
     let bounds = Bounds::centered_at(parent.window_bounds().get_bounds().center(), options.size);
     let display_id = parent.display(cx).map(|display| display.id());
     let window_options = WindowOptions {
@@ -65,7 +69,8 @@ pub(in crate::ui) fn open_child_window<V: Render>(
     };
     let hide_minimize = options.hide_minimize_traffic_light;
     let title = options.title;
-    match gpui_kit::open_window(window_options, cx, move |window, cx| {
+    desktop::set_child_window_opening(slot, true, cx);
+    let open_task = gpui_kit::open_window(window_options, cx, move |window, cx| {
         #[cfg(target_os = "macos")]
         super::hide_traffic_lights(window, hide_minimize);
         #[cfg(not(target_os = "macos"))]
@@ -75,10 +80,18 @@ pub(in crate::ui) fn open_child_window<V: Render>(
             true
         });
         build(window, cx)
-    }) {
-        Ok((window, _)) => desktop::set_child_window(slot, Some(window), cx),
-        Err(error) => log::warn!("打开{title}窗口失败：{error}"),
-    }
+    });
+    cx.spawn(async move |cx| {
+        let result = open_task.await;
+        cx.update(|cx| {
+            desktop::set_child_window_opening(slot, false, cx);
+            match result {
+                Ok((window, _)) => desktop::set_child_window(slot, Some(window), cx),
+                Err(error) => log::warn!("打开{title}窗口失败：{error}"),
+            }
+        });
+    })
+    .detach();
 }
 
 /// 没有红绿灯的平台（Windows / Linux）使用的子窗口关闭按钮。

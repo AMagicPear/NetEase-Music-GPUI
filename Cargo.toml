@@ -4,24 +4,24 @@ version = "0.1.1"
 edition = "2024"
 
 [dependencies]
-gpui = { package = "gpui-fast", version = "=0.1.15" }
-reqwest-client = { package = "gpui-pre-reqwest-client", version = "=0.3.12" }
-# 图片适配器使用的 reqwest 分支；显式构造客户端以关闭自动代理发现。
-gpui-reqwest = { package = "gpui-pre-reqwest", version = "=0.12.15", default-features = false, features = ["rustls-tls-native-roots", "http2"] }
-gpui-kit = { version = "=0.9.1", default-features = false, features = [
+gpui = { version = "=0.3.0" }
+gpui-kit = { version = "=1.2.0", default-features = false, features = [
+    "gpui-pre",
     "component",
-    "gpui-fast",
+    "x11",
 ] }
 # 本地 vendor：fork 仓库 https://github.com/AMagicPear/ncm-api-rs（git submodule）。
 # 分支 fix/captcha-login-and-deps：修了验证码登录 password 字段的 bug（upstream issue #5）
 # 并把 rand/base64/md-5 升级到与主项目一致的版本去重。上游合并后可切回官方仓库。
 ncm-api-rs = { path = "vendor/ncm-api-rs" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+futures = "0.3"
+bytes = "1"
 serde_json = "1"
 serde = { version = "1", features = ["derive", "rc"] }
 time = { version = "0.3", features = ["local-offset"] }
-# 跟随 ncm-api-rs 的 reqwest 0.12
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+# 跟随 ncm-api-rs 的 reqwest 0.12；图片适配器（api::http_client）与音频下载共用同一分支。
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "http2", "stream"] }
 cpal = "0.17.3"
 symphonia = { version = "0.5.5", default-features = false, features = ["flac", "mp3", "aac", "isomp4", "ogg", "vorbis", "wav", "pcm", "alac"] }
 souvlaki = { version = "0.8.3", default-features = false, features = ["use_zbus"] }
@@ -52,22 +52,23 @@ objc2-foundation = "0.3.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSView", "NSWindow", "NSControl", "NSButton", "NSBitmapImageRep", "NSImage", "NSImageRep", "NSGraphics", "NSStatusItem", "NSStatusBarButton"] }
 
 [dev-dependencies]
-futures = "0.3"
 
 [build-dependencies]
 embed-resource = "3.0.11"
 
 [profile.dev.package]
-gpui-pre = { opt-level = 3 }
+gpui = { opt-level = 3 }
+gpui-macros = { opt-level = 3 }
+gpui_platform = { opt-level = 3 }
+gpui_platform_apple = { opt-level = 3 }
+gpui_platform_macos = { opt-level = 3 }
+gpui_platform_windows = { opt-level = 3 }
+gpui_platform_linux = { opt-level = 3 }
+gpui_renderer_d3d11 = { opt-level = 3 }
+gpui_renderer_wgpu = { opt-level = 3 }
+gpui-base = { opt-level = 3 }
 gpui-component = { opt-level = 3 }
 gpui-kit = { opt-level = 3 }
-gpui-kit-assets = { opt-level = 3 }
-gpui-pre-macros = { opt-level = 3 }
-gpui-pre-platform = { opt-level = 3 }
-gpui-fast = { opt-level = 3 }
-gpui-fast-macros = { opt-level = 3 }
-gpui-fast-platform = { opt-level = 3 }
-rustybuzz = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 
@@ -76,7 +77,21 @@ lto = "thin"
 codegen-units = 1
 
 [patch.crates-io]
-gpui-fast = { path = "vendor/gpui-fast" }
-gpui-fast-apple = { path = "vendor/gpui-fast-apple" }
-gpui-fast-windows = { path = "vendor/gpui-fast-windows" }
-gpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }
+gpui = { path = "vendor/gpui/crates/gpui" }
+gpui-macros = { path = "vendor/gpui/crates/gpui_macros" }
+gpui_platform = { path = "vendor/gpui/crates/gpui_platform" }
+gpui_platform_apple = { path = "vendor/gpui/crates/gpui_platform_apple" }
+gpui_platform_ios = { path = "vendor/gpui/crates/gpui_platform_ios" }
+gpui_platform_linux = { path = "vendor/gpui/crates/gpui_platform_linux" }
+gpui_platform_macos = { path = "vendor/gpui/crates/gpui_platform_macos" }
+gpui_platform_web = { path = "vendor/gpui/crates/gpui_platform_web" }
+gpui_platform_windows = { path = "vendor/gpui/crates/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui/crates/gpui_renderer_d3d11" }
+gpui_renderer_wgpu = { path = "vendor/gpui/crates/gpui_renderer_wgpu" }
+gpui_scheduler = { path = "vendor/gpui/crates/gpui_scheduler" }
+gpui_shared_string = { path = "vendor/gpui/crates/gpui_shared_string" }
+gpui_util = { path = "vendor/gpui/crates/gpui_util" }
+gpui_http_client = { path = "vendor/gpui/crates/http_client" }
+gpui_refineable = { path = "vendor/gpui/crates/refineable" }
+gpui_derive_refineable = { path = "vendor/gpui/crates/refineable/derive_refineable" }
+gpui_sum_tree = { path = "vendor/gpui/crates/sum_tree" }

@@ -2,3 +2,7 @@
 	path = vendor/ncm-api-rs
 	url = https://github.com/AMagicPear/ncm-api-rs.git
 	branch = main
+[submodule "vendor/gpui"]
+	path = vendor/gpui
+	url = https://github.com/AMagicPear/gpui.git
+	branch = netease-music

@@ -2,11 +2,6 @@
 .DS_Store
 .env
 __pycache__/
-/vendor/gpui-fast/
-/vendor/gpui-fast-apple/
-/vendor/gpui-fast-windows/
-/vendor/gpui-fast-wgpu/
-/vendor/.gpui-patch-id
 .workbuddy/
 
 # 评论表情的本地调查产物：抓图脚本、对照页和图片不随仓库提交

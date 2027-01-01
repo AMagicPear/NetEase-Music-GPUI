@@ -1,8 +1,8 @@
 # NetEase-Music-GPUI
 
-使用 Rust 和 [GPUI Fast](https://github.com/longbridge/gpui-fast) 复刻网易云音乐桌面界面的练手项目，逐步接入真实账号、歌单和歌曲播放，学习原生 UI、共享状态与异步音频处理。
+使用 Rust 和官方 [GPUI](https://github.com/zed-industries/gpui)（`v0.3.0` fork 子模块）复刻网易云音乐桌面界面的练手项目，逐步接入真实账号、歌单和歌曲播放，学习原生 UI、共享状态与异步音频处理。
 
-项目仍在开发中，主要在 macOS 上开发和验证。此分支正在迁移到 GPUI Fast；Windows、Linux 的迁移结果仍需在对应平台验证。
+项目仍在开发中，主要在 macOS 上开发和验证；Windows、Linux 的迁移结果仍需在对应平台验证。
 
 ![GPUI 原生实现的网易云音乐界面](docs/images/screenshot.png)
 
@@ -25,12 +25,11 @@
 在项目根目录运行：
 
 ```bash
-python3 scripts/prepare_gpui.py
+git submodule update --init --recursive
 cargo run --locked
 ```
 
-准备脚本下载固定版本的 GPUI Fast 并应用本地补丁（图片 GPU 旋转、背景模糊、SVG 应用字体、文本空白处理）；首次构建和补丁更新后运行即可。
-仓库只保存补丁，生成的依赖源码不进入 Git。详情见 [GPUI 补丁说明](vendor/README.md)。
+`vendor/gpui` 是官方 `zed-industries/gpui` `v0.3.0` 的 fork 子模块（分支 `netease-music`），承载 4 个本地提交（图片 GPU 旋转、Metal 背景模糊、SVG 应用字体、文本空白处理）。首次克隆也可直接使用 `git clone --recursive`。详情见 [本地依赖说明](vendor/README.md)。
 
 启动后使用网易云音乐 App 扫码登录。登录会话保存在本地，请勿分享或提交 `session.cookie`。
 
@@ -48,14 +47,14 @@ macOS 生成 `.app`，Windows 生成 ZIP，Linux 生成 `tar.gz`。请分发完�
 
 | 依赖 | 用途 |
 | --- | --- |
-| gpui-fast 0.1.15 / gpui-kit 0.9.1 | 原生窗口、布局、组件与 Entity 状态管理 |
+| gpui 0.3.0 / gpui-kit 1.2.0 | 原生窗口、布局、组件与 Entity 状态管理（`gpui-pre` feature） |
 | ncm-api-rs | 网易云账号、歌单、歌曲详情和播放地址接口 |
-| Tokio / reqwest | 异步网络请求与音频下载 |
+| Tokio / reqwest 0.12 | 异步网络请求、图片加载与音频下载 |
 | CPAL | 音频设备与直接 PCM 输出 |
 | Symphonia | 音频格式解析、跳转和可报告错误的后台解码 |
 | serde / serde_json | API 数据解析 |
 
-音频下载直接使用标准 `reqwest`；GPUI 图片请求使用 `reqwest-client` 适配器。适配器内部依赖 `gpui-pre-reqwest` 分支，因此两者各自复用客户端和连接池。
+GPUI 图片请求通过本地 `src/api/http_client.rs`（`DirectHttpClient`）实现 `gpui::http_client::HttpClient`，与音频下载共用同一个标准 `reqwest 0.12` 依赖，无需再引入外部 HTTP 适配器 crate。
 
 ## 项目结构
 
@@ -66,7 +65,6 @@ macOS 生成 `.app`，Windows 生成 ZIP，Linux 生成 `tar.gz`。请分发完�
 ## 开发验证
 
 ```bash
-python3 scripts/prepare_gpui.py
 cargo fmt --check
 cargo check --locked --all-targets
 cargo clippy --locked --all-targets -- -D warnings

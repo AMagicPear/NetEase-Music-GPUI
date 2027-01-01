@@ -297,13 +297,6 @@ struct VirtualRows {
     render_row: Box<RenderRow>,
 }
 
-impl IntoElement for VirtualRows {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 fn visible_rows(count: usize, top: f32, bottom: f32) -> Range<usize> {
     let height = f32::from(ROW_HEIGHT);
     if count == 0 || bottom <= 0. || top >= count as f32 * height || bottom <= top {

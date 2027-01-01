@@ -45,6 +45,10 @@ struct Desktop {
     bounds: WindowBounds,
     /// 单实例子窗口句柄表，下标与 [`ChildWindow`] 一一对应。
     child_windows: [Option<AnyWindowHandle>; 3],
+    /// 异步打开中的子窗口标记，避免双击入口并发创建重复窗口。
+    child_window_opening: [bool; 3],
+    /// Linux 重建主窗口时的并发守卫。
+    reopening: bool,
     _tray: Option<TrayIcon>,
     #[cfg(target_os = "macos")]
     _dock_subscriptions: Vec<Subscription>,
@@ -69,6 +73,8 @@ pub fn init(
         library: library.clone(),
         bounds,
         child_windows: [None, None, None],
+        child_window_opening: [false, false, false],
+        reopening: false,
         _tray: None,
         #[cfg(target_os = "macos")]
         _dock_subscriptions: Vec::new(),
@@ -107,6 +113,17 @@ pub(crate) fn child_window(slot: ChildWindow, cx: &App) -> Option<AnyWindowHandl
 pub(crate) fn set_child_window(slot: ChildWindow, window: Option<AnyWindowHandle>, cx: &mut App) {
     if cx.has_global::<Desktop>() {
         cx.global_mut::<Desktop>().child_windows[slot as usize] = window;
+    }
+}
+
+pub(crate) fn is_child_window_opening(slot: ChildWindow, cx: &App) -> bool {
+    cx.try_global::<Desktop>()
+        .is_some_and(|desktop| desktop.child_window_opening[slot as usize])
+}
+
+pub(crate) fn set_child_window_opening(slot: ChildWindow, opening: bool, cx: &mut App) {
+    if cx.has_global::<Desktop>() {
+        cx.global_mut::<Desktop>().child_window_opening[slot as usize] = opening;
     }
 }
 
@@ -202,6 +219,9 @@ pub fn show_window(cx: &mut App) {
     }
     // Linux 没有统一的隐藏窗口 API，关闭原生窗口后重新挂载保留的视图。
     let desktop = cx.global::<Desktop>();
+    if desktop.reopening {
+        return;
+    }
     let view = desktop.view.clone();
     let options = WindowOptions {
         window_bounds: Some(desktop.bounds),
@@ -214,16 +234,28 @@ pub fn show_window(cx: &mut App) {
         }),
         ..Default::default()
     };
-    match gpui_kit::open_window(options, cx, |window, cx| {
+    cx.global_mut::<Desktop>().reopening = true;
+    let open_task = gpui_kit::open_window(options, cx, |window, cx| {
         configure_window(window, cx);
         view
-    }) {
-        Ok((window, _)) => {
-            cx.global_mut::<Desktop>().window = window;
-            cx.activate(true);
-        }
-        Err(error) => log::warn!("显示窗口失败：{error}"),
-    }
+    });
+    cx.spawn(async move |cx| {
+        let result = open_task.await;
+        cx.update(|cx| {
+            if cx.has_global::<Desktop>() {
+                let desktop = cx.global_mut::<Desktop>();
+                desktop.reopening = false;
+                match result {
+                    Ok((window, _)) => {
+                        desktop.window = window;
+                        cx.activate(true);
+                    }
+                    Err(error) => log::warn!("显示窗口失败：{error}"),
+                }
+            }
+        });
+    })
+    .detach();
 }
 
 #[cfg(target_os = "macos")]
